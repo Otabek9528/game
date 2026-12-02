@@ -121,8 +121,10 @@ class InboxMessageScreen extends StatelessWidget {
   }
 }
 
-/// A message's photos, whole (never cropped): one at the page's width, more
-/// side by side to swipe through. A tap shows them full screen, to zoom.
+/// A message's photos, whole and edge to edge: never cropped, no empty
+/// bands beside them. One at the page's width; more side by side to swipe
+/// through, the frame taking each photo's own shape as it comes into view.
+/// A tap shows them full screen, to zoom.
 class InboxPhotos extends StatefulWidget {
   const InboxPhotos({super.key, required this.urls});
 
@@ -133,12 +135,59 @@ class InboxPhotos extends StatefulWidget {
 }
 
 class _InboxPhotosState extends State<InboxPhotos> {
+  final _pages = PageController();
+
+  /// Each photo's width ÷ height, once it has loaded.
+  final _ratios = <int, double>{};
+  final _streams = <(ImageStream, ImageStreamListener)>[];
   int _page = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_streams.isNotEmpty || widget.urls.length < 2) return;
+    // The same images Image.network shows (one download): only their sizes.
+    final config = createLocalImageConfiguration(context);
+    for (var i = 0; i < widget.urls.length; i++) {
+      final stream = NetworkImage(widget.urls[i]).resolve(config);
+      final listener = ImageStreamListener(
+        (info, _) {
+          final ratio = info.image.width / info.image.height;
+          info.dispose();
+          if (mounted && _ratios[i] != ratio) setState(() => _ratios[i] = ratio);
+        },
+        onError: (_, _) {}, // The page shows the broken picture.
+      );
+      stream.addListener(listener);
+      _streams.add((stream, listener));
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final (stream, listener) in _streams) {
+      stream.removeListener(listener);
+    }
+    _pages.dispose();
+    super.dispose();
+  }
 
   void _open(int index) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(fullscreenDialog: true, builder: (_) => _PhotoViewer(urls: widget.urls, first: index)),
     );
+  }
+
+  /// The frame's height for [width] where the pages are now: mid-swipe,
+  /// between the two photos' heights.
+  double _height(double width) {
+    // 4:3 until a photo has loaded; a very tall or wide one is held to 1:2 or
+    // 3:1, to keep the page usable.
+    double at(int i) => width / (_ratios[i] ?? 4 / 3).clamp(0.5, 3.0);
+    final position = _pages.hasClients && _pages.position.haveDimensions ? _pages.page! : _page.toDouble();
+    final first = position.floor().clamp(0, widget.urls.length - 1);
+    final second = position.ceil().clamp(0, widget.urls.length - 1);
+    return at(first) + (at(second) - at(first)) * (position - first);
   }
 
   @override
@@ -163,24 +212,32 @@ class _InboxPhotosState extends State<InboxPhotos> {
       children: [
         ClipRRect(
           borderRadius: BorderRadius.circular(16),
-          child: AspectRatio(
-            aspectRatio: 4 / 3,
-            child: ColoredBox(
-              color: p.badge,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  PageView.builder(
-                    itemCount: urls.length,
-                    onPageChanged: (i) => setState(() => _page = i),
-                    itemBuilder: (context, i) => photo(i),
-                  ),
-                  Positioned(
-                    top: 10,
-                    right: 10,
-                    child: _Count(text: '${_page + 1} / ${urls.length}'),
-                  ),
-                ],
+          child: LayoutBuilder(
+            builder: (context, constraints) => AnimatedBuilder(
+              animation: _pages,
+              builder: (context, child) => SizedBox(
+                key: const ValueKey('inbox-photos-frame'),
+                height: _height(constraints.maxWidth),
+                child: child,
+              ),
+              child: ColoredBox(
+                color: p.badge,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    PageView.builder(
+                      controller: _pages,
+                      itemCount: urls.length,
+                      onPageChanged: (i) => setState(() => _page = i),
+                      itemBuilder: (context, i) => photo(i),
+                    ),
+                    Positioned(
+                      top: 10,
+                      right: 10,
+                      child: _Count(text: '${_page + 1} / ${urls.length}'),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

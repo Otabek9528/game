@@ -169,11 +169,16 @@ class ScheduledReminder {
     required this.mode,
     required this.title,
     required this.body,
+    required this.until,
   });
 
   final int id;
   final ReminderSlot slot;
   final DateTime at;
+
+  /// When the slot's time ends (the next one starts): the phone takes the
+  /// reminder away then, if it is still showing.
+  final DateTime until;
 
   /// Minutes from the slot's time, after fitting it into that day's window.
   final int offset;
@@ -187,6 +192,7 @@ class ScheduledReminder {
         'channel': mode.name,
         'title': title,
         'body': body,
+        'until': until.millisecondsSinceEpoch,
       };
 }
 
@@ -219,6 +225,7 @@ List<ScheduledReminder> reminderSchedule({
         mode: reminder.mode,
         title: _title(s, slot, offset),
         body: s.notifyBody(slotName(s, slot), hhmm(window.start), hhmm(window.end), city),
+        until: window.end,
       ));
     }
   }

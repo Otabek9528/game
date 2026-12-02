@@ -56,6 +56,24 @@ void main() {
       expect(list.map((r) => r.id).toSet().length, 7);
     });
 
+    test('each reminder goes away when the next time starts', () {
+      final list = reminderSchedule(
+        days: [today, tomorrow],
+        settings: ReminderSettings.defaults
+            .withReminder(ReminderSlot.isha, const Reminder(mode: ReminderMode.vibrate, offset: -10)),
+        s: uz,
+        city: 'Shirin',
+        now: DateTime(2026, 10, 17, 17, 0),
+      );
+      final maghrib = list.first;
+      expect(maghrib.slot, ReminderSlot.maghrib);
+      // Shom ends when Xufton starts, even if Xufton's reminder comes earlier.
+      expect(maghrib.until, DateTime(2026, 10, 17, 19, 30));
+      expect(list[1].at, DateTime(2026, 10, 17, 19, 20));
+      expect(list[1].until, DateTime(2026, 10, 18, 5, 0));
+      expect(maghrib.toJson()['until'], DateTime(2026, 10, 17, 19, 30).millisecondsSinceEpoch);
+    });
+
     test('texts say what happened and when, in the app\'s language', () {
       final settings = ReminderSettings.defaults
           .withReminder(ReminderSlot.dhuhr, const Reminder(mode: ReminderMode.vibrate, offset: -10))

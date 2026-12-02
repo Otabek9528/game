@@ -37,6 +37,9 @@ class ReminderReceiver : BroadcastReceiver() {
  * for the soonest; when it fires, that reminder is shown and the next alarm
  * set. Each way of arriving (sound, vibration, silent) is its own channel,
  * as Android fixes sound and vibration per channel.
+ *
+ * Only one reminder shows at a time: a new one takes the place of the one
+ * before, and each goes away by itself when its prayer's time ends.
  */
 object PrayerReminders {
     const val ACTION_FIRE = "com.vegukin.muslim_vegukin.REMINDER"
@@ -47,6 +50,13 @@ object PrayerReminders {
     private const val PREFS = "vegukin_reminders"
     private const val KEY_LIST = "list"
     private const val KEY_SHOWN = "shown_until"
+
+    /** When the reminder showing now stops being true (its slot's end). */
+    private const val KEY_EXPIRES = "showing_until"
+
+    /** The one place on the screen every reminder goes to. */
+    private const val TAG = "prayer"
+    private const val NOTIFICATION_ID = 1
 
     /** A late alarm still shows a reminder this old; anything older is dropped. */
     private const val LATE_MS = 30 * 60 * 1000L
@@ -59,6 +69,8 @@ object PrayerReminders {
         val channel: String,
         val title: String,
         val body: String,
+        /** The slot's end; 0 in lists saved before the app sent it. */
+        val until: Long,
     )
 
     fun save(context: Context, json: String) {
@@ -74,18 +86,23 @@ object PrayerReminders {
             shown = now
             prefs(context).edit().putLong(KEY_SHOWN, now).apply()
         }
+        clearExpired(context, now)
         val next = load(context).filter { it.at > maxOf(now, shown) }.minByOrNull { it.at }
+        // Android 7 has no timeout: the alarm also wakes to take the reminder
+        // away, if that comes first.
+        val expires = prefs(context).getLong(KEY_EXPIRES, 0).takeIf { Build.VERSION.SDK_INT < 26 && it > now }
+        val wake = listOfNotNull(next?.at, expires).minOrNull()
         val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = fireIntent(context)
-        if (next == null) {
+        if (wake == null) {
             alarms.cancel(intent)
             return
         }
         if (PrayerWidgets.canAlarmExactly(context)) {
-            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.at, intent)
+            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, wake, intent)
         } else {
             // Without "Alarms & reminders" Android may run this a few minutes late.
-            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.at, intent)
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, wake, intent)
         }
     }
 
@@ -94,7 +111,11 @@ object PrayerReminders {
         val prefs = prefs(context)
         val shown = prefs.getLong(KEY_SHOWN, 0)
         val due = load(context).filter { it.at > shown && it.at <= now + 1000 }
-        due.filter { it.at > now - LATE_MS }.forEach { show(context, it) }
+        // After a long sleep several can be due at once: only the latest still
+        // means something, and only while its prayer's time lasts.
+        due.filter { it.at > now - LATE_MS && (it.until == 0L || it.until > now) }
+            .maxByOrNull { it.at }
+            ?.let { show(context, it, now) }
         due.maxOfOrNull { it.at }?.let { prefs.edit().putLong(KEY_SHOWN, it).apply() }
         scheduleNext(context)
     }
@@ -113,7 +134,7 @@ object PrayerReminders {
         }
     }
 
-    private fun show(context: Context, entry: Entry) {
+    private fun show(context: Context, entry: Entry, now: Long) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = when (entry.channel) {
             "sound" -> CHANNEL_SOUND
@@ -151,8 +172,37 @@ object PrayerReminders {
             .setShowWhen(true)
             .setAutoCancel(true)
             .setContentIntent(openPrayers(context))
-            .build()
-        manager.notify(entry.id, notification)
+        if (Build.VERSION.SDK_INT >= 26 && entry.until > now) {
+            // Android takes it away when the next prayer's time begins, even if
+            // that prayer has no reminder. Older phones: see clearExpired.
+            notification.setTimeoutAfter(entry.until - now)
+        }
+        clearOld(manager)
+        manager.notify(TAG, NOTIFICATION_ID, notification.build())
+        prefs(context).edit().putLong(KEY_EXPIRES, entry.until).apply()
+    }
+
+    /**
+     * Takes the reminder away once its prayer's time is over, for phones
+     * without a timeout (Android 7).
+     */
+    private fun clearExpired(context: Context, now: Long) {
+        val prefs = prefs(context)
+        val until = prefs.getLong(KEY_EXPIRES, 0)
+        if (until == 0L || until > now) return
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(TAG, NOTIFICATION_ID)
+        prefs.edit().remove(KEY_EXPIRES).apply()
+    }
+
+    /** Reminders left by versions that gave each one a place of its own. */
+    private fun clearOld(manager: NotificationManager) {
+        try {
+            manager.activeNotifications
+                .filter { it.tag != TAG && it.notification.category == Notification.CATEGORY_REMINDER }
+                .forEach { manager.cancel(it.tag, it.id) }
+        } catch (e: Exception) {
+            // Only tidying: never let it stop the reminder.
+        }
     }
 
     private const val CHANNEL_SOUND = "prayer_sound"
@@ -245,6 +295,7 @@ object PrayerReminders {
                     channel = o.getString("channel"),
                     title = o.getString("title"),
                     body = o.getString("body"),
+                    until = o.optLong("until", 0),
                 )
             }
         } catch (e: Exception) {

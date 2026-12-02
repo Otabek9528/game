@@ -1,6 +1,11 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' as widgets show debugNetworkImageHttpClientProvider;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -559,6 +564,48 @@ void main() {
       expect(find.byType(InboxMessageScreen), findsOneWidget);
     });
 
+    testWidgets('several photos: the frame takes each one\'s shape, so none has empty bands', (tester) async {
+      final portrait = (await tester.runAsync(() => pngOf(300, 400)))!;
+      final landscape = (await tester.runAsync(() => pngOf(400, 200)))!;
+      widgets.debugNetworkImageHttpClientProvider =
+          () => ServedImages({'https://x/portrait.png': portrait, 'https://x/landscape.png': landscape});
+      try {
+        final app = TestApp(language: 'en');
+        await app.launch(tester);
+        app.accounts.alert(app.account.user!.id, 'Eid', text: 'Eid mubarak!',
+            images: ['https://x/portrait.png', 'https://x/landscape.png'], data: {'kind': 'message'});
+        await tester.tap(find.byTooltip('Inbox'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Eid'));
+        await tester.pumpAndSettle();
+        for (var i = 0; i < 5; i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+          await tester.pump();
+        }
+
+        final frame = find.byKey(const ValueKey('inbox-photos-frame'));
+        Size size() => tester.getSize(frame);
+        expect(size().aspectRatio, moreOrLessEquals(3 / 4, epsilon: 0.01), reason: 'the portrait one, whole');
+
+        final pages = find.byType(PageView);
+        final gesture = await tester.startGesture(tester.getCenter(pages));
+        for (var i = 0; i < 10; i++) {
+          await gesture.moveBy(Offset(-size().width / 20, 0));
+          await tester.pump();
+        }
+        final midway = size().height;
+        expect(midway, lessThan(size().width * 4 / 3));
+        expect(midway, greaterThan(size().width / 2), reason: 'between the two while swiping');
+        await gesture.moveBy(Offset(-size().width / 4, 0));
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(find.text('2 / 2'), findsOneWidget);
+        expect(size().aspectRatio, moreOrLessEquals(2, epsilon: 0.01), reason: 'the landscape one, whole');
+      } finally {
+        widgets.debugNetworkImageHttpClientProvider = null;
+      }
+    });
+
     testWidgets('a tapped notification that is a message opens it whole', (tester) async {
       final app = TestApp(language: 'en');
       await app.launch(tester);
@@ -855,4 +902,70 @@ void main() {
       expect(Theme.of(tester.element(find.byType(AccountScreen))).brightness, Brightness.dark);
     });
   });
+}
+
+/// A [width]×[height] picture, as a PNG.
+Future<Uint8List> pngOf(int width, int height) async {
+  final recorder = ui.PictureRecorder();
+  Canvas(recorder).drawRect(Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()), Paint()..color = const Color(0xFF047857));
+  final image = await recorder.endRecording().toImage(width, height);
+  final data = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  return data!.buffer.asUint8List();
+}
+
+/// The internet for Image.network: these pictures, nothing else.
+class ServedImages implements HttpClient {
+  ServedImages(this.images);
+
+  final Map<String, Uint8List> images;
+
+  @override
+  bool autoUncompress = true;
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async => _ImageRequest(images[url.toString()]);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _ImageRequest implements HttpClientRequest {
+  _ImageRequest(this.bytes);
+
+  final Uint8List? bytes;
+
+  @override
+  Future<HttpClientResponse> close() async => _ImageResponse(bytes);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _ImageResponse extends Stream<List<int>> implements HttpClientResponse {
+  _ImageResponse(this.bytes);
+
+  final Uint8List? bytes;
+
+  @override
+  int get statusCode => bytes == null ? 404 : 200;
+
+  @override
+  int get contentLength => bytes?.length ?? 0;
+
+  @override
+  HttpClientResponseCompressionState get compressionState => HttpClientResponseCompressionState.notCompressed;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int>)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) =>
+      (bytes == null ? const Stream<List<int>>.empty() : Stream<List<int>>.value(bytes!))
+          .listen(onData, onError: onError, onDone: onDone, cancelOnError: cancelOnError);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }

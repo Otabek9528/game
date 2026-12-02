@@ -7,6 +7,11 @@ import UserNotifications
 /// language, and hands them over; iOS shows each at its time, with the app
 /// closed. Each new list replaces the one before.
 ///
+/// Only the latest reminder stays on the screen, and none past its prayer's
+/// time. iOS can't take a delivered notification away at a set time, so the
+/// app tidies them whenever it hands over a list: on opening, and as each
+/// reminder passes while it is open.
+///
 /// iOS keeps at most 64 scheduled notifications per app; a week is at most
 /// 49 (seven a day), and the soonest 60 are kept.
 ///
@@ -27,6 +32,8 @@ final class PrayerReminders {
     let channel: String
     let title: String
     let body: String
+    /// The slot's end; nil in lists from before the app sent it.
+    let until: Date?
   }
 
   func save(json: String) {
@@ -35,12 +42,30 @@ final class PrayerReminders {
     else { return }
     let entries = list.compactMap(Self.entry)
     let center = UNUserNotificationCenter.current()
+    Self.tidy(center)
     center.getPendingNotificationRequests { pending in
       center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier).filter { $0.hasPrefix(Self.prefix) })
       let now = Date()
       for entry in entries.filter({ $0.at > now }).sorted(by: { $0.at < $1.at }).prefix(Self.limit) {
         center.add(Self.request(entry))
       }
+    }
+  }
+
+  /// Removes every delivered reminder but the latest, and that one too once
+  /// its prayer's time is over.
+  private static func tidy(_ center: UNUserNotificationCenter) {
+    center.getDeliveredNotifications { delivered in
+      let reminders = delivered
+        .filter { $0.request.identifier.hasPrefix(Self.prefix) }
+        .sorted { $0.date > $1.date }
+      guard let latest = reminders.first else { return }
+      var stale = reminders.dropFirst().map { $0.request.identifier }
+      let now = Date().timeIntervalSince1970 * 1000
+      if let until = latest.request.content.userInfo["until"] as? Double, until <= now {
+        stale.append(latest.request.identifier)
+      }
+      if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
     }
   }
 
@@ -65,7 +90,8 @@ final class PrayerReminders {
       at: Date(timeIntervalSince1970: at / 1000),
       channel: json["channel"] as? String ?? "silent",
       title: json["title"] as? String ?? "",
-      body: json["body"] as? String ?? "")
+      body: json["body"] as? String ?? "",
+      until: (json["until"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) })
   }
 
   private static func request(_ entry: Entry) -> UNNotificationRequest {
@@ -73,6 +99,7 @@ final class PrayerReminders {
     content.title = entry.title
     content.body = entry.body
     content.threadIdentifier = "prayers"
+    if let until = entry.until { content.userInfo = ["until": until.timeIntervalSince1970 * 1000] }
     switch entry.channel {
     case "sound": content.sound = UNNotificationSound(named: UNNotificationSoundName(chime))
     case "vibrate": content.sound = .default
