@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -121,14 +123,22 @@ class InboxMessageScreen extends StatelessWidget {
   }
 }
 
-/// A message's photos, whole and edge to edge: never cropped, no empty
-/// bands beside them. One at the page's width; more side by side to swipe
-/// through, the frame taking each photo's own shape as it comes into view.
-/// A tap shows them full screen, to zoom.
+/// A message's photos in one steady frame: the first photo's shape, but
+/// never taller than 4:5, wider than 2:1 or more than about half the screen,
+/// so a tall poster doesn't take the page and nothing moves while swiping.
+/// Each photo is shown whole; where its shape differs from the frame, the
+/// space around it is the photo itself, blurred, never an empty band. A tap
+/// shows them full screen, to zoom.
 class InboxPhotos extends StatefulWidget {
   const InboxPhotos({super.key, required this.urls});
 
   final List<String> urls;
+
+  /// The frame's shape (width ÷ height) for a first photo of [ratio].
+  static double frameShape(double? ratio) => (ratio ?? 4 / 5).clamp(4 / 5, 2.0);
+
+  /// At most this share of the screen's height.
+  static const maxScreenShare = 0.55;
 
   @override
   State<InboxPhotos> createState() => _InboxPhotosState();
@@ -136,38 +146,37 @@ class InboxPhotos extends StatefulWidget {
 
 class _InboxPhotosState extends State<InboxPhotos> {
   final _pages = PageController();
+  (ImageStream, ImageStreamListener)? _first;
 
-  /// Each photo's width ÷ height, once it has loaded.
-  final _ratios = <int, double>{};
-  final _streams = <(ImageStream, ImageStreamListener)>[];
+  /// The first photo's width ÷ height, once it has loaded.
+  double? _ratio;
   int _page = 0;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_streams.isNotEmpty || widget.urls.length < 2) return;
-    // The same images Image.network shows (one download): only their sizes.
-    final config = createLocalImageConfiguration(context);
-    for (var i = 0; i < widget.urls.length; i++) {
-      final stream = NetworkImage(widget.urls[i]).resolve(config);
-      final listener = ImageStreamListener(
-        (info, _) {
-          final ratio = info.image.width / info.image.height;
-          info.dispose();
-          if (mounted && _ratios[i] != ratio) setState(() => _ratios[i] = ratio);
-        },
-        onError: (_, _) {}, // The page shows the broken picture.
-      );
-      stream.addListener(listener);
-      _streams.add((stream, listener));
+    if (_first != null) return;
+    // The same image the page shows (one download): only its size.
+    final stream = NetworkImage(widget.urls.first).resolve(createLocalImageConfiguration(context));
+    final listener = ImageStreamListener(
+      (info, _) {
+        final ratio = info.image.width / info.image.height;
+        info.dispose();
+        if (mounted && ratio != _ratio) setState(() => _ratio = ratio);
+      },
+      onError: (_, _) {}, // The frame keeps 4:5 and shows the broken picture.
+    );
+    stream.addListener(listener);
+    _first = (stream, listener);
+    // The rest start now, so a swipe finds them ready.
+    for (final url in widget.urls.skip(1)) {
+      unawaited(precacheImage(NetworkImage(url), context, onError: (_, _) {}));
     }
   }
 
   @override
   void dispose() {
-    for (final (stream, listener) in _streams) {
-      stream.removeListener(listener);
-    }
+    if (_first case (final stream, final listener)) stream.removeListener(listener);
     _pages.dispose();
     super.dispose();
   }
@@ -178,51 +187,34 @@ class _InboxPhotosState extends State<InboxPhotos> {
     );
   }
 
-  /// The frame's height for [width] where the pages are now: mid-swipe,
-  /// between the two photos' heights.
-  double _height(double width) {
-    // 4:3 until a photo has loaded; a very tall or wide one is held to 1:2 or
-    // 3:1, to keep the page usable.
-    double at(int i) => width / (_ratios[i] ?? 4 / 3).clamp(0.5, 3.0);
-    final position = _pages.hasClients && _pages.position.haveDimensions ? _pages.page! : _page.toDouble();
-    final first = position.floor().clamp(0, widget.urls.length - 1);
-    final second = position.ceil().clamp(0, widget.urls.length - 1);
-    return at(first) + (at(second) - at(first)) * (position - first);
-  }
-
   @override
   Widget build(BuildContext context) {
     final s = AppLocalizations.of(context);
     final p = VegukinPalette.of(context);
     final urls = widget.urls;
-    Widget photo(int i, {BoxFit fit = BoxFit.contain}) => Semantics(
+    final screen = MediaQuery.sizeOf(context).height;
+    Widget photo(int i) => Semantics(
           button: true,
           image: true,
           label: s.inboxPhoto(i + 1, urls.length),
-          child: GestureDetector(
-            onTap: () => _open(i),
-            child: _NetworkPhoto(url: urls[i], fit: fit),
-          ),
+          child: GestureDetector(onTap: () => _open(i), child: _FramedPhoto(url: urls[i])),
         );
 
-    if (urls.length == 1) {
-      return ClipRRect(borderRadius: BorderRadius.circular(16), child: photo(0, fit: BoxFit.fitWidth));
-    }
-    return Column(
-      children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(16),
-          child: LayoutBuilder(
-            builder: (context, constraints) => AnimatedBuilder(
-              animation: _pages,
-              builder: (context, child) => SizedBox(
-                key: const ValueKey('inbox-photos-frame'),
-                height: _height(constraints.maxWidth),
-                child: child,
-              ),
-              child: ColoredBox(
-                color: p.badge,
-                child: Stack(
+    final frame = ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: LayoutBuilder(
+        builder: (context, constraints) => AnimatedContainer(
+          key: const ValueKey('inbox-photos-frame'),
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+          height: math.min(
+            constraints.maxWidth / InboxPhotos.frameShape(_ratio),
+            screen * InboxPhotos.maxScreenShare,
+          ),
+          color: p.badge,
+          child: urls.length == 1
+              ? photo(0)
+              : Stack(
                   fit: StackFit.expand,
                   children: [
                     PageView.builder(
@@ -238,10 +230,13 @@ class _InboxPhotosState extends State<InboxPhotos> {
                     ),
                   ],
                 ),
-              ),
-            ),
-          ),
         ),
+      ),
+    );
+    if (urls.length == 1) return frame;
+    return Column(
+      children: [
+        frame,
         const SizedBox(height: 10),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -259,6 +254,40 @@ class _InboxPhotosState extends State<InboxPhotos> {
               ),
           ],
         ),
+      ],
+    );
+  }
+}
+
+/// One photo, whole, filling its frame: behind it the same photo blurred and
+/// dimmed, which shows only where the shapes differ.
+class _FramedPhoto extends StatelessWidget {
+  const _FramedPhoto({required this.url});
+
+  final String url;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ClipRect(
+          child: ImageFiltered(
+            imageFilter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+            // Larger than the frame: the blur's faded rim falls outside it.
+            child: Transform.scale(
+              scale: 1.3,
+              child: Image.network(
+                url,
+                fit: BoxFit.cover,
+                excludeFromSemantics: true,
+                errorBuilder: (context, error, stack) => const SizedBox.shrink(),
+              ),
+            ),
+          ),
+        ),
+        ColoredBox(color: Colors.black.withValues(alpha: 0.18)),
+        _NetworkPhoto(url: url, fit: BoxFit.contain),
       ],
     );
   }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -564,43 +565,69 @@ void main() {
       expect(find.byType(InboxMessageScreen), findsOneWidget);
     });
 
-    testWidgets('several photos: the frame takes each one\'s shape, so none has empty bands', (tester) async {
-      final portrait = (await tester.runAsync(() => pngOf(300, 400)))!;
-      final landscape = (await tester.runAsync(() => pngOf(400, 200)))!;
-      widgets.debugNetworkImageHttpClientProvider =
-          () => ServedImages({'https://x/portrait.png': portrait, 'https://x/landscape.png': landscape});
+    Future<Finder> openPhotos(WidgetTester tester, List<(int, int)> shapes) async {
+      final served = <String, Uint8List>{};
+      for (final (i, (w, h)) in shapes.indexed) {
+        served['https://x/$i-${w}x$h.png'] = (await tester.runAsync(() => pngOf(w, h)))!;
+      }
+      widgets.debugNetworkImageHttpClientProvider = () => ServedImages(served);
+      final app = TestApp(language: 'en');
+      await app.launch(tester);
+      app.accounts.alert(app.account.user!.id, 'Eid', text: 'Eid mubarak!',
+          images: [for (final (i, (w, h)) in shapes.indexed) 'https://x/$i-${w}x$h.png'], data: {'kind': 'message'});
+      await tester.tap(find.byTooltip('Inbox'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Eid'));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 5; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      return find.byKey(const ValueKey('inbox-photos-frame'));
+    }
+
+    testWidgets('photos: one steady frame, so the text below never moves while swiping', (tester) async {
       try {
-        final app = TestApp(language: 'en');
-        await app.launch(tester);
-        app.accounts.alert(app.account.user!.id, 'Eid', text: 'Eid mubarak!',
-            images: ['https://x/portrait.png', 'https://x/landscape.png'], data: {'kind': 'message'});
-        await tester.tap(find.byTooltip('Inbox'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Eid'));
-        await tester.pumpAndSettle();
+        // A tall poster first: the frame stops at 4:5, and at about half the screen.
+        final frame = await openPhotos(tester, [(900, 1600), (400, 200)]);
+        final size = tester.getSize(frame);
+        final screen = tester.view.physicalSize.height / tester.view.devicePixelRatio;
+        expect(size.height, moreOrLessEquals(math.min(size.width * 5 / 4, screen * InboxPhotos.maxScreenShare)));
+        expect(size.height, lessThan(size.width * 16 / 9), reason: 'not the poster\'s own height');
+
+        final text = find.textContaining('Eid mubarak!', findRichText: true);
+        final textAt = tester.getTopLeft(text);
+        final gesture = await tester.startGesture(tester.getCenter(find.byType(PageView)));
+        for (var i = 0; i < 10; i++) {
+          await gesture.moveBy(Offset(-size.width / 20, 0));
+          await tester.pump();
+          expect(tester.getSize(frame), size, reason: 'mid-swipe');
+        }
+        await gesture.moveBy(Offset(-size.width / 4, 0));
+        await gesture.up();
+        await tester.pump(const Duration(seconds: 1));
         for (var i = 0; i < 5; i++) {
           await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
           await tester.pump();
         }
-
-        final frame = find.byKey(const ValueKey('inbox-photos-frame'));
-        Size size() => tester.getSize(frame);
-        expect(size().aspectRatio, moreOrLessEquals(3 / 4, epsilon: 0.01), reason: 'the portrait one, whole');
-
-        final pages = find.byType(PageView);
-        final gesture = await tester.startGesture(tester.getCenter(pages));
-        for (var i = 0; i < 10; i++) {
-          await gesture.moveBy(Offset(-size().width / 20, 0));
-          await tester.pump();
-        }
-        final midway = size().height;
-        expect(midway, lessThan(size().width * 4 / 3));
-        expect(midway, greaterThan(size().width / 2), reason: 'between the two while swiping');
-        await gesture.moveBy(Offset(-size().width / 4, 0));
-        await gesture.up();
         await tester.pumpAndSettle();
         expect(find.text('2 / 2'), findsOneWidget);
-        expect(size().aspectRatio, moreOrLessEquals(2, epsilon: 0.01), reason: 'the landscape one, whole');
+        expect(find.byType(CircularProgressIndicator), findsNothing, reason: 'the wide one has loaded');
+        expect(tester.getSize(frame), size, reason: 'the wide one sits whole in the same frame');
+        expect(tester.getTopLeft(text), textAt);
+      } finally {
+        widgets.debugNetworkImageHttpClientProvider = null;
+      }
+    });
+
+    testWidgets('photos: a wide one alone gets a frame its own shape', (tester) async {
+      try {
+        final frame = await openPhotos(tester, [(400, 200)]);
+        expect(tester.getSize(frame).aspectRatio, moreOrLessEquals(2, epsilon: 0.01));
+        expect(find.byType(PageView), findsNothing);
+        expect(find.text('1 / 1'), findsNothing);
+        expect(InboxPhotos.frameShape(4.0), 2.0, reason: 'a banner is held to 2:1');
       } finally {
         widgets.debugNetworkImageHttpClientProvider = null;
       }

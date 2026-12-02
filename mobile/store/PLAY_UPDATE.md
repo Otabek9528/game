@@ -9,14 +9,16 @@ it on your phone → **promote the same release to Production** (everyone; Googl
 reviews it first, usually within hours, sometimes a few days). Managed
 publishing is off, so it goes live by itself once approved.
 
-This update: **1.2.1**, two fixes to 1.2.0 (mosque prayer times):
+This update: **1.2.2**, fixes to 1.2.0 (mosque prayer times):
 
 - prayer reminders no longer pile up: a new one replaces the one before, and
-  each goes away when the next prayer's time begins;
-- photos in a message are shown whole, with no empty bands beside them.
+  each goes away when the next prayer's time begins (1.2.1);
+- photos in a message sit in one steady frame, at most about half the screen:
+  each whole, the space around it filled with the photo blurred, and the text
+  below doesn't move while swiping.
 
-If 1.2.0 never went past Internal testing, skip it: promote 1.2.1 instead (the
-release notes below cover both).
+If 1.2.0 or 1.2.1 never went past Internal testing, skip them: promote 1.2.2
+instead (the release notes below cover all three).
 
 ## 1. Find the next version code
 
@@ -25,10 +27,10 @@ app, test builds included.
 
 Play Console → your app → **Test and release → Latest releases and bundles**
 (older consoles: App bundle explorer). Note the highest **version code** in the
-list. Yours is that number plus 1. Below it is written `N` (7, if the last one
-was 1.2.0 = 6).
+list. Yours is that number plus 1. Below it is written `N` (8, if the last one
+was 1.2.1 = 7).
 
-The version name is what people see. For this update: `1.2.1`.
+The version name is what people see. For this update: `1.2.2`.
 
 ## 2. Build
 
@@ -42,14 +44,14 @@ cd mobile
 flutter clean
 flutter pub get
 flutter test
-flutter build appbundle --release --obfuscate --split-debug-info=build/symbols --build-name=1.2.1 --build-number=N
+flutter build appbundle --release --obfuscate --split-debug-info=build/symbols --build-name=1.2.2 --build-number=N
 ```
 
 - The `git checkout` line drops a version you may have typed into
   `pubspec.yaml` before, which is what stopped `git pull` last time. The version
   comes from `--build-name` and `--build-number`; nothing in `pubspec.yaml`
   needs editing.
-- `flutter test` must end with `All tests passed!` (437 tests). If it doesn't,
+- `flutter test` must end with `All tests passed!` (438 tests). If it doesn't,
   stop and send me the last 30 lines.
 - Don't run `flutter upgrade` for this update.
 - `android\key.properties` must be in place, as for the first release. Without
@@ -57,7 +59,7 @@ flutter build appbundle --release --obfuscate --split-debug-info=build/symbols -
 
 The file to upload: `E:\dev\game\mobile\build\app\outputs\bundle\release\app-release.aab`.
 
-Copy the folder `build\symbols` somewhere safe as `symbols-1.2.1+N`: it makes
+Copy the folder `build\symbols` somewhere safe as `symbols-1.2.2+N`: it makes
 crash reports readable.
 
 ## 3. Upload to Internal testing
@@ -66,7 +68,7 @@ Play Console → **Test and release → Testing → Internal testing → Create 
 release**.
 
 1. **App bundles → Upload** → `app-release.aab`. Wait until it shows
-   `N (1.2.1)`.
+   `N (1.2.2)`.
 2. Release name: leave what Google fills in.
 3. Release notes, pasted whole (drop the `<uz>` block if your listing has no
    Uzbek):
@@ -74,15 +76,15 @@ release**.
 ```
 <en-US>
 Mosque prayer times: congregation, Jumu'ah and Eid prayer times on each mosque's page. Signed-in users can add or correct them, and you can be told when they change.
-Prayer reminders no longer pile up, and photos in messages are shown whole.
+Prayer reminders no longer pile up, and photos in messages are shown whole in a steady frame.
 </en-US>
 <ru-RU>
 Время намаза в мечетях: коллективный намаз, джума и праздничные намазы на странице каждой мечети. Войдя в аккаунт, можно добавить или исправить время, а об изменениях придёт уведомление.
-Напоминания о намазе больше не накапливаются, а фото в сообщениях видны целиком.
+Напоминания о намазе больше не накапливаются, а фото в сообщениях видны целиком в аккуратной рамке.
 </ru-RU>
 <uz>
 Masjid namoz vaqtlari: har bir masjid sahifasida jamoat namozi, juma va hayit namozi vaqtlari. Akkauntga kirgan har kim ularni qo‘shishi yoki tuzatishi mumkin, o‘zgarsa xabar keladi.
-Namoz eslatmalari endi to‘planib qolmaydi, xabarlardagi rasmlar to‘liq ko‘rinadi.
+Namoz eslatmalari endi to‘planib qolmaydi, xabarlardagi rasmlar ixcham ramkada to‘liq ko‘rinadi.
 </uz>
 ```
 
@@ -91,7 +93,7 @@ Namoz eslatmalari endi to‘planib qolmaydi, xabarlardagi rasmlar to‘liq ko‘
 
 ## 4. Check it on your own phone
 
-Your phone has 1.2.0 from Internal testing, so **the app itself offers the
+Your phone has 1.2.1 from Internal testing, so **the app itself offers the
 update**.
 
 1. Wait 15–60 minutes after the rollout. Open Muslim Vegukin's page in the
@@ -102,7 +104,7 @@ update**.
    works as usual meanwhile.
 4. "Yangilanish · Yangi versiya tayyor" → **O‘rnatish**. The app closes and
    opens again in a few seconds.
-5. Account page, at the bottom: `Versiya 1.2.1 (N)`.
+5. Account page, at the bottom: `Versiya 1.2.2 (N)`.
 
 If no dialog comes after an hour, update it the usual way (Play Store → your
 profile picture → **Manage apps and device → Updates available**) and tell me:
@@ -114,7 +116,7 @@ What to look at, 5–10 minutes:
 | Where | What should be true |
 |-------|---------------------|
 | Prayer reminders, left unswiped | When the next prayer's reminder comes, the earlier one is gone: one at a time. With the next prayer's reminder off, the earlier one still goes at that prayer's time. Leftovers from 1.2.0 go with the first new reminder. |
-| Xabarlar → a message with several photos | Each photo whole, edge to edge, no grey bands; the frame changes shape as you swipe. |
+| Xabarlar → a message with photos | The frame takes the first photo's shape, at most 4:5 and about half the screen. Swiping: the frame and the text below stay put; a photo of another shape is whole, with its own blurred colours around it, no grey. A tap opens it full screen. |
 | Masjidlar → a mosque with times | No map. After "Aloqa": "Jamoat namozi" with the times, the next prayer marked "keyingi", "Oxirgi yangilanish: …"; below a gold line "Hayit namozi" with Ramazon hayiti and Qurbon hayiti. The same times as the web page. |
 | A mosque without times | "Vaqtlar hali qo‘shilmagan" and "Qo‘shish"; both Eids "qo‘shilmagan". |
 | "Tahrirlash" (or "Qo‘shish") | Asks to sign in if you aren't. Six tiles; a tap shows the wheel under them; the tiles don't move. **Saqlash** → "Saqlandi"; the web page shows the same. |
@@ -140,7 +142,7 @@ or later get the in-app offer; older ones the ordinary Play update.
 
 A message for your group, once it is live:
 
-> Assalomu alaykum! Yangi versiya (1.2.1): masjid sahifasida endi jamoat
+> Assalomu alaykum! Yangi versiya (1.2.2): masjid sahifasida endi jamoat
 > namozi, juma va hayit namozi vaqtlari bor. Vaqt noto‘g‘ri bo‘lsa, akkauntga
 > kirib o‘zingiz tuzating — hamma darhol ko‘radi. Ilova o‘zi yangilanishni taklif
 > qiladi; bo‘lmasa Play Store → Muslim Vegukin → «Yangilash».
