@@ -675,7 +675,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
 <style>
   :root {
     --bg: #ffffff; --text: #111827; --hint: #6b7280; --link: #2563eb;
-    --button: #15803d; --button-text: #ffffff; --secondary-bg: #f3f4f6;
+    --button: #2481cc; --button-text: #ffffff; --secondary-bg: #f1f3f5;
     --mosque: #15803d; --osm: #6b7280; --me: #2563eb;
     --card-h: 172px;
   }
@@ -686,14 +686,18 @@ svg.leaflet-image-layer.leaflet-interactive path {
   body.dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9); }
 
   /* top bar: what this is, and a way back to "all of them" */
-  .top { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 12px; right: 12px; z-index: 1000;
+  .top { position: fixed; top: calc(26px + env(safe-area-inset-top));   /* below the map credit line */ left: 12px; right: 12px; z-index: 1000;
     display: flex; gap: 8px; align-items: center; pointer-events: none; }
-  .chip { pointer-events: auto; background: var(--bg); color: var(--text); border-radius: 999px; padding: 8px 14px;
+  .chip { pointer-events: auto; background: var(--bg); color: var(--text); border-radius: 22px; padding: 5px 14px;
+    min-height: 44px; display: flex; flex-direction: column; justify-content: center; line-height: 1.2;
     box-shadow: 0 2px 10px rgba(0,0,0,.15); font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden;
-    text-overflow: ellipsis; min-width: 0; }
-  .chip small { color: var(--hint); font-weight: 400; }
-  .round { pointer-events: auto; margin-left: auto; flex: none; width: 44px; height: 44px; border-radius: 50%; border: 0;
-    background: var(--bg); color: var(--text); box-shadow: 0 2px 10px rgba(0,0,0,.15); font-size: 20px; cursor: pointer; }
+    min-width: 0; }
+  .chip small { display: block; color: var(--hint); font-weight: 400; font-size: 12px; overflow: hidden;
+    text-overflow: ellipsis; }   /* second line, so "from …" is never cut off by the buttons */
+  .tools { margin-left: auto; flex: none; display: flex; gap: 8px; }
+  .round { pointer-events: auto; flex: none; width: 44px; height: 44px; border-radius: 50%; border: 0;
+    background: var(--bg); color: var(--text); box-shadow: 0 2px 10px rgba(0,0,0,.15); font-size: 20px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; padding: 0; }
 
   /* numbered pins: green = in the islom.uz list, grey ring = OpenStreetMap only */
   .pin { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
@@ -739,12 +743,15 @@ svg.leaflet-image-layer.leaflet-interactive path {
     text-align: center; color: var(--hint); z-index: 2000; background: var(--secondary-bg); }
   .msg[hidden] { display: none; }
   .leaflet-control-attribution { font-size: 10px; }
+  body.dark .leaflet-container .leaflet-control-attribution { background: rgba(17,24,39,.75); color: #d1d5db; }
+  body.dark .leaflet-control-attribution a { color: #93c5fd; }
 </style>
 </head>
 <body>
 <div id="map"></div>
 <div class="top"><div class="chip" id="title">Nearest mosques</div>
-  <button class="round" id="fit" aria-label="Show all mosques">⤢</button></div>
+  <div class="tools"><button class="round" id="theme" aria-label="Switch to dark map"></button>
+    <button class="round" id="fit" aria-label="Show all mosques">⤢</button></div></div>
 <div class="cards" id="cards" role="list"></div>
 <div class="msg" id="msg" hidden></div>
 <script>/* @preserve
@@ -759,16 +766,48 @@ svg.leaflet-image-layer.leaflet-interactive path {
   var tg = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData !== undefined
     ? window.Telegram.WebApp : null;
 
-  // ---- theme: follow Telegram light/dark ----
+  // ---- theme: light by default, the switch at the top changes it and is remembered ----
+  // (the site's other pages share this storage, so the key is namespaced)
+  var THEME_KEY = 'mosqueMap.theme';
+  var mode = (function () { try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'; }
+                            catch (e) { return 'light'; } })();
+  var PALETTE = {
+    light: { '--bg': '#ffffff', '--text': '#111827', '--hint': '#6b7280', '--link': '#2563eb',
+             '--button': '#2481cc', '--button-text': '#ffffff', '--secondary-bg': '#f1f3f5' },
+    dark:  { '--bg': '#1f2937', '--text': '#f3f4f6', '--hint': '#9ca3af', '--link': '#60a5fa',
+             '--button': '#2f81d6', '--button-text': '#ffffff', '--secondary-bg': '#111827' }
+  };
+  var TG_KEYS = { bg_color: '--bg', text_color: '--text', hint_color: '--hint', link_color: '--link',
+                  button_color: '--button', button_text_color: '--button-text', secondary_bg_color: '--secondary-bg' };
   function applyTheme() {
-    var p = (tg && tg.themeParams) || {}, root = document.documentElement.style;
-    var map = { bg_color: '--bg', text_color: '--text', hint_color: '--hint', link_color: '--link',
-                button_color: '--button', button_text_color: '--button-text', secondary_bg_color: '--secondary-bg' };
-    Object.keys(map).forEach(function (k) { if (p[k]) root.setProperty(map[k], p[k]); });
-    var dark = tg ? tg.colorScheme === 'dark'
-                  : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    document.body.classList.toggle('dark', !!dark);
+    var colors = {}, k, p = (tg && tg.themeParams) || {}, root = document.documentElement.style;
+    for (k in PALETTE[mode]) colors[k] = PALETTE[mode][k];
+    // when the chosen mode matches Telegram's own, use Telegram's exact colours so it looks native
+    if (tg && (tg.colorScheme === 'dark' ? 'dark' : 'light') === mode)
+      for (k in TG_KEYS) if (p[k]) colors[TG_KEYS[k]] = p[k];
+    for (k in colors) root.setProperty(k, colors[k]);
+    document.body.classList.toggle('dark', mode === 'dark');
+    document.documentElement.style.colorScheme = mode;
+    if (tg && tg.isVersionAtLeast) {             // Telegram's own top bar follows the page, not the phone
+      try { if (tg.isVersionAtLeast('6.9')) tg.setHeaderColor(colors['--bg']); } catch (e) {}
+      try { if (tg.isVersionAtLeast('6.1')) tg.setBackgroundColor(colors['--secondary-bg']); } catch (e) {}
+    }
+    var b = document.getElementById('theme');
+    b.innerHTML = mode === 'dark' ? SUN : MOON;
+    b.setAttribute('aria-label', mode === 'dark' ? 'Switch to light map' : 'Switch to dark map');
+    b.setAttribute('aria-pressed', mode === 'dark' ? 'true' : 'false');
   }
+  var MOON = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" ' +
+             'd="M20.3 14.6A8.5 8.5 0 0 1 9.4 3.7a.6.6 0 0 0-.8-.7A9.5 9.5 0 1 0 21 15.4a.6.6 0 0 0-.7-.8z"/></svg>';
+  var SUN = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" ' +
+            'stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2" fill="currentColor" stroke="none"/>' +
+            '<path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>';
+  document.getElementById('theme').addEventListener('click', function () {
+    mode = mode === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem(THEME_KEY, mode); } catch (e) {}
+    applyTheme();
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
+  });
   if (tg) {
     tg.ready(); tg.expand();
     if (tg.disableVerticalSwipes) tg.disableVerticalSwipes();   // panning the map must not close the app
@@ -907,11 +946,11 @@ svg.leaflet-image-layer.leaflet-interactive path {
     markers.forEach(function (mk, k) { if (k !== i) closest = Math.min(closest, p.distanceTo(map.project(mk.getLatLng(), z))); });
     var nz = closest < PIN ? Math.min(17, Math.ceil(z + Math.log(PIN / Math.max(closest, 1)) / Math.LN2)) : z;
     if (nz > z) {
-      var size = map.getSize(), top = 80, bottom = size.y - cardsHeight() - 30;
+      var size = map.getSize(), top = 96, bottom = size.y - cardsHeight() - 30;
       var c = map.project(ll, nz).add([0, size.y / 2 - (top + bottom) / 2]);   // pin in the middle of the clear area
       map.setView(map.unproject(c, nz), nz, { animate: true });
     } else {
-      map.panInside(ll, { paddingTopLeft: [40, 80], paddingBottomRight: [40, cardsHeight() + 30] });
+      map.panInside(ll, { paddingTopLeft: [40, 96], paddingBottomRight: [40, cardsHeight() + 30] });
     }
   }
   // swiping the cards selects the one in the middle
@@ -932,16 +971,16 @@ svg.leaflet-image-layer.leaflet-interactive path {
   function fitAll(animate) {
     var pts = mosques.map(function (m) { return [m.lat, m.lng]; });
     if (o && !far) pts.push([o.lat, o.lng]);     // a far-away user would shrink the mosques to one dot
-    map.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [30, 80], paddingBottomRight: [30, cardsHeight() + 30],
+    map.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [30, 96], paddingBottomRight: [30, cardsHeight() + 30],
                                          maxZoom: 16, animate: !!animate });
   }
   document.getElementById('fit').addEventListener('click', function () { fitAll(true); haptic(); });
 
   var n = mosques.length;
   var title = document.getElementById('title');
-  title.textContent = n + ' nearest mosques ';
-  var sub = !o ? '' : far ? '· the nearest is ' + distText(mosques[0].dist) + ' from you'
-          : o.kind === 'me' ? '· from you' : o.kind === 'mosque' ? '· around ' + o.label : '· from ' + o.label;
+  title.textContent = n + ' nearest mosques';
+  var sub = !o ? '' : far ? 'Nearest: ' + distText(mosques[0].dist) + ' away'
+          : o.kind === 'me' ? 'from you' : o.kind === 'mosque' ? 'around ' + o.label : 'from ' + o.label;
   if (sub) title.appendChild(el('small', '', sub));
   fitAll(false);
   select(0, 'init');
