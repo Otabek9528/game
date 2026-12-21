@@ -25,6 +25,10 @@ What happens to each `products` row
      * the `products` row is deleted.
    If a Firebase photo can't be downloaded, the row is LEFT in `products`
    and reported, so a re-run can retry it (or use --allow-missing-photo).
+   With --drop-missing-photo, rows whose photo does not exist at all (no
+   image link, or the local file is missing) are DELETED instead of
+   migrated. They stay recoverable in `products_archive` and the backup.
+   Failed downloads are never dropped (could be a temporary network error).
 
 Safety
 ------
@@ -201,8 +205,13 @@ def main():
                     help='root that img_link / photo_path are relative to')
     ap.add_argument('--allow-missing-photo', action='store_true',
                     help='migrate rows even if their photo cannot be copied/downloaded')
+    ap.add_argument('--drop-missing-photo', action='store_true',
+                    help='delete (not migrate) rows whose photo does not exist at all; '
+                         'they remain in products_archive and the backup')
     ap.add_argument('--verbose', action='store_true', help='list every category decision')
     args = ap.parse_args()
+    if args.allow_missing_photo and args.drop_missing_photo:
+        ap.error('--allow-missing-photo and --drop-missing-photo cannot be combined')
 
     data_dir = args.data_dir
     store_photo_dir = os.path.join(
@@ -278,7 +287,19 @@ def main():
                 photo_failed.append((r['id'], r['bar_code'], src))
 
     failed_ids = {pid for pid, _, _ in photo_failed}
-    held_back = set() if args.allow_missing_photo else failed_ids
+    # Photo definitely doesn't exist (not a failed download).
+    absent_ids = {r['id'] for r in news if photo_plans[r['id']][0] == 'none'}
+    drop_ids = absent_ids if args.drop_missing_photo else set()
+    held_back = set() if args.allow_missing_photo else (failed_ids - drop_ids)
+
+    # Category stats only for rows that will actually become Boshqa rows.
+    skip = drop_ids | held_back
+    cat_how, cat_result = collections.Counter(), collections.Counter()
+    for r in news:
+        if r['id'] not in skip:
+            cat, how = map_category(r['content_desc3'], r['img_link'])
+            cat_how[how] += 1
+            cat_result[cat] += 1
 
     # ---------------- phase 2: DB writes
     moved = merged = 0
@@ -313,6 +334,9 @@ def main():
 
             for r in news:
                 if r['id'] in held_back:
+                    continue
+                if r['id'] in drop_ids:
+                    conn.execute('DELETE FROM products WHERE id = ?', (r['id'],))
                     continue
                 f = parse_flags(r['summary'])
                 same_factory = 1 if str(col(r, 'Same_factory')) == '1' else 0
@@ -360,7 +384,7 @@ def main():
     else:
         conn.close()
         merged = len(dups)
-        moved = len(news) - len(held_back)
+        moved = len(news) - len(held_back) - len(drop_ids)
 
     # ---------------- report
     print(f"\n== {'APPLIED' if args.apply else 'DRY RUN (nothing written, nothing downloaded)'} ==")
@@ -382,10 +406,16 @@ def main():
             print(f'    products.id={pid}: {raw!r} -> {cat} ({how})')
     print('  photos: ' + ', '.join(f'{k}={v}' for k, v in photo_kinds.items())
           + ('' if args.apply else '  (url = will be downloaded on --apply)'))
-    if photo_failed:
-        verb = 'migrated WITHOUT photo' if args.allow_missing_photo else 'LEFT in products (re-run to retry, or --allow-missing-photo)'
-        print(f'  photo problems: {len(photo_failed)} -> {verb}')
-        for pid, bc, why in photo_failed[:50]:
+    if drop_ids:
+        print(f'\nDELETED without migrating (photo does not exist; kept in products_archive): {len(drop_ids)}')
+        for pid, bc, why in photo_failed:
+            if pid in drop_ids:
+                print(f'    products.id={pid} barcode={bc}: {why}')
+    rest = [x for x in photo_failed if x[0] not in drop_ids]
+    if rest:
+        verb = 'migrated WITHOUT photo' if args.allow_missing_photo else 'LEFT in products (re-run to retry, or --allow-missing-photo / --drop-missing-photo)'
+        print(f'  photo problems: {len(rest)} -> {verb}')
+        for pid, bc, why in rest[:60]:
             print(f'    products.id={pid} barcode={bc}: {why}')
     return 0
 
