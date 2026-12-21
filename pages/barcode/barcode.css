@@ -925,12 +925,15 @@ body {
 .modal-verdict__emoji { font-size: 1rem; }
 
 /* Modal image */
+/* Square, photo fills the box (same look as the product grid cards).
+   Phone photos are tall, so "contain" in a wide box left empty side bars.
+   Tapping the photo still opens the full, uncropped image. */
 .modal-img-wrap {
-  width: 100%; height: 150px;
+  width: 100%; aspect-ratio: 1 / 1; max-height: 340px;
   border-radius: var(--r-md); overflow: hidden;
   background: var(--gray-50); margin-bottom: 12px;
 }
-.modal-img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.modal-img { width: 100%; height: 100%; object-fit: cover; object-position: center; display: block; }
 
 /* Modal name & barcode */
 .modal-name {
