@@ -493,6 +493,7 @@ const I18N = {
     'bc.cat.Condiments/Sauces': { uz: 'Ziravor/Souslar',   ru: 'Приправы / Соусы',   en: 'Condiments / Sauces' },
     'bc.cat.Fruits/Vegetables': { uz: 'Meva/Sabzavot',     ru: 'Фрукты / Овощи',     en: 'Fruits / Vegetables' },
     'bc.cat.Dried Food':        { uz: 'Quritilgan',          ru: 'Сушёные',            en: 'Dried Food' },
+    'bc.cat.Other':             { uz: 'Turli mahsulotlar',   ru: 'Разное',             en: 'Other' },
 
  
     // ============================================

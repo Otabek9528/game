@@ -181,6 +181,7 @@
     'Condiments/Sauces': '🧂',
     'Fruits/Vegetables': '🥗',
     'Dried Food':        '🌾',
+    'Other':             '📦',
   };
 
   function _renderChips() {

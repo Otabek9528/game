@@ -38,11 +38,7 @@ KST = timezone(timedelta(hours=9))
 
 from store_config import ALLOWED_STORES as _STORE_LIST
 ALLOWED_STORES = set(_STORE_LIST)  # includes the 'Boshqa' no-store bucket
-ALLOWED_CATEGORIES = {
-    'Drinks', 'Snacks', 'Sweets', 'Ice Cream', 'Baked Goods',
-    'Cup Noodles/Ramen', 'Lunchbox/Dosirak', 'Dairy', 'Canned Food',
-    'Frozen Food', 'Condiments/Sauces', 'Fruits/Vegetables', 'Dried Food'
-}
+from store_config import ALLOWED_CATEGORIES  # shared list, includes 'Other'
 ALLOWED_VERDICTS = {'joiz', 'shubhali', 'nojoiz'}
 
 # ── HELPERS ───────────────────────────────────────────────────────────────────

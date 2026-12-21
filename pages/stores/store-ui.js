@@ -209,6 +209,7 @@ window.StoreUI = (() => {
     'Condiments/Sauces': 'Sous va ziravorlar',
     'Fruits/Vegetables': 'Meva va sabzavot',
     'Dried Food':        'Quruq mahsulot',
+    'Other':             'Turli mahsulotlar',
   };
 
   const VERDICT_LABELS = {

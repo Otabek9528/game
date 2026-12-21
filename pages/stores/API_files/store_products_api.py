@@ -49,11 +49,10 @@ LOCAL_PHOTOS_DIR = '/home/ubuntu/vegukin_api/data'
 
 from store_config import ALLOWED_STORES as _STORE_LIST, NO_STORE_KEY
 ALLOWED_STORES = set(_STORE_LIST)  # includes the 'Boshqa' no-store bucket
-ALLOWED_CATEGORIES = {
-    'Drinks', 'Snacks', 'Sweets', 'Ice Cream', 'Baked Goods',
-    'Cup Noodles/Ramen', 'Lunchbox/Dosirak', 'Dairy', 'Canned Food',
-    'Frozen Food', 'Condiments/Sauces', 'Fruits/Vegetables', 'Dried Food'
-}
+from store_config import ALLOWED_CATEGORIES  # shared list, includes 'Other'
+
+# Text columns migrated from the old `products` table.
+DESCRIPTIVE_COLUMNS = ('name_korean', 'name_english', 'ingredients', 'allergy_info', 'reason')
 
 # ============================================
 # BLUEPRINT
@@ -119,6 +118,11 @@ def _ensure_tables(conn):
             conn.execute('ALTER TABLE store_products ADD COLUMN all_halal INTEGER DEFAULT 0')
         if 'ambiguous_ingredient' not in cols:
             conn.execute('ALTER TABLE store_products ADD COLUMN ambiguous_ingredient INTEGER DEFAULT 0')
+        # Descriptive text carried over from the old `products` table
+        # (see migrate_products_table.py). Empty for collector submissions.
+        for c in DESCRIPTIVE_COLUMNS:
+            if c not in cols:
+                conn.execute(f'ALTER TABLE store_products ADD COLUMN {c} TEXT')
     except Exception:
         pass
     conn.commit()
@@ -260,7 +264,20 @@ def _row_to_dict(row):
         'userId': row['user_id'] or '',
         'createdAt': row['created_at'],
         'updatedAt': row['updated_at'],
+        'name':        _col(row, 'name_korean'),
+        'nameEnglish': _col(row, 'name_english'),
+        'ingredients': _col(row, 'ingredients'),
+        'allergyInfo': _col(row, 'allergy_info'),
+        'reason':      _col(row, 'reason'),
     }
+
+
+def _col(row, key):
+    """Optional text column ('' when missing on old schemas or NULL)."""
+    try:
+        return row[key] or ''
+    except (IndexError, KeyError):
+        return ''
 
 
 def _audit(conn, action, product_id, public_id, user_id):

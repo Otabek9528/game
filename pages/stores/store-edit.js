@@ -200,6 +200,7 @@ window.StoreEdit = (() => {
       ['Condiments/Sauces','🧂','Sous va ziravorlar'],
       ['Fruits/Vegetables','🥬','Meva va sabzavot'],
       ['Dried Food','🌾','Quruq mahsulot'],
+      ['Other','📦','Turli mahsulotlar'],
     ];
     return cats.map(([k,ic,lbl]) => `
       <button class="cat-chip ${k === active ? 'cat-chip--active' : ''}" data-cat="${_esc(k)}" type="button">

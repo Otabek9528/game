@@ -13,3 +13,14 @@ NO_STORE_KEY = 'Boshqa'
 
 # Ordered list (v2 uses order for sorting ties).
 ALLOWED_STORES = REAL_STORES + [NO_STORE_KEY]
+
+# Product categories (English keys; UIs translate them).
+# 'Other' holds products migrated from the old `products` table whose
+# category couldn't be mapped to one of the specific ones.
+OTHER_CATEGORY = 'Other'
+ALLOWED_CATEGORIES = {
+    'Drinks', 'Snacks', 'Sweets', 'Ice Cream', 'Baked Goods',
+    'Cup Noodles/Ramen', 'Lunchbox/Dosirak', 'Dairy', 'Canned Food',
+    'Frozen Food', 'Condiments/Sauces', 'Fruits/Vegetables', 'Dried Food',
+    OTHER_CATEGORY,
+}
