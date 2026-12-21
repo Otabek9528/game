@@ -34,6 +34,14 @@
     'Daiso':     'daiso.png'
   };
 
+  // Virtual store for "+ Boshqa" (no-store) products — no logo file.
+  const NO_STORE_KEY = 'Boshqa';
+  const NO_STORE_EMOJI = '🛒';
+
+  function _storeDisplayName(store) {
+    return store === NO_STORE_KEY ? t('bc.stores.other', 'Boshqa') : store;
+  }
+
   const PAGE_LIMIT = 20;
 
   // --- i18n helper ---
@@ -99,6 +107,7 @@
 
     window.addEventListener('languageChanged', () => {
       _applyI18n();
+      document.getElementById('storeHeroName').textContent = _storeDisplayName(state.store);
       _renderChips();   // labels depend on i18n
       _renderGrid();    // empty-state labels etc.
     });
@@ -110,14 +119,24 @@
   function _renderHero() {
     const file = EMBLEM_FILES[state.store];
     const emblem = document.getElementById('storeHeroEmblem');
-    if (file) {
+    if (state.store === NO_STORE_KEY) {
+      emblem.style.display = 'none';
+      const wrap = emblem.parentNode;
+      if (wrap && !wrap.querySelector('.store-hero__emblem--emoji')) {
+        const span = document.createElement('span');
+        span.className = 'store-hero__emblem--emoji';
+        span.setAttribute('aria-hidden', 'true');
+        span.textContent = NO_STORE_EMOJI;
+        wrap.appendChild(span);
+      }
+    } else if (file) {
       emblem.src = `../../assets/stores/${file}`;
       emblem.alt = state.store;
     } else {
       emblem.style.display = 'none';
     }
     emblem.onerror = () => { emblem.style.display = 'none'; };
-    document.getElementById('storeHeroName').textContent = state.store;
+    document.getElementById('storeHeroName').textContent = _storeDisplayName(state.store);
   }
 
   // =============================================================
