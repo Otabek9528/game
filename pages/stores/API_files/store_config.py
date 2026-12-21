@@ -1,7 +1,7 @@
 """
 Shared store configuration — single source of truth for every API module.
-Deploy this file next to store_products_api.py, admin_store_products.py and
-barcode_v2_api.py (they import it by module name).
+Deploy this file next to store_products_api.py and admin_store_products.py
+(they import it by module name).
 """
 
 # Real stores, in landing-page tie-break order.
