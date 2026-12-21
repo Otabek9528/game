@@ -18,6 +18,11 @@ Endpoints:
     GET    /admin/store/api/contributors       → top contributors leaderboard
     GET    /admin/store/api/audit              → recent audit log entries
     GET    /admin/store/api/export.csv         → CSV export of full DB
+    GET    /admin/store/api/meta               → allowed stores / categories
+    POST   /admin/store/api/bulk-category      → set one category on many rows
+
+Since the old `products` table was merged into store_products (store='Boshqa'),
+this is the ONLY product admin. /admin/products/* redirects here.
 """
 
 import os
@@ -37,15 +42,33 @@ DB_PATH = '/home/ubuntu/vegukin_api/data/products.sqlite'
 KST = timezone(timedelta(hours=9))
 
 from store_config import ALLOWED_STORES as _STORE_LIST
-ALLOWED_STORES = set(_STORE_LIST)  # includes the 'Boshqa' no-store bucket
 from store_config import ALLOWED_CATEGORIES  # shared list, includes 'Other'
+from store_config import NO_STORE_KEY, OTHER_CATEGORY
+import store_products_api as spa  # schema setup + Boshqa conflict rule
+ALLOWED_STORES = set(_STORE_LIST)  # includes the 'Boshqa' no-store bucket
+
+# Free-text product info columns (camelCase API key → DB column, max length)
+TEXT_FIELDS = (
+    ('nameKorean',  'name_korean',  300),
+    ('nameEnglish', 'name_english', 300),
+    ('ingredients', 'ingredients',  5000),
+    ('allergyInfo', 'allergy_info', 1000),
+    ('reason',      'reason',       1000),
+)
 ALLOWED_VERDICTS = {'joiz', 'shubhali', 'nojoiz'}
 
 # ── HELPERS ───────────────────────────────────────────────────────────────────
 def get_db():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    spa._ensure_tables(conn)  # guarantees the text columns exist
     return conn
+
+def _col(row, key):
+    try:
+        return row[key] or ''
+    except (IndexError, KeyError):
+        return ''
 
 def check_auth(f):
     @wraps(f)
@@ -102,6 +125,11 @@ def _row_to_dict(row):
         'userId': row['user_id'] or '',
         'createdAt': row['created_at'],
         'updatedAt': row['updated_at'],
+        'nameKorean':  _col(row, 'name_korean'),
+        'nameEnglish': _col(row, 'name_english'),
+        'ingredients': _col(row, 'ingredients'),
+        'allergyInfo': _col(row, 'allergy_info'),
+        'reason':      _col(row, 'reason'),
     }
 
 def _audit_admin(conn, action, product_id, public_id):
@@ -147,6 +175,18 @@ def panel():
         with open(html_path, 'r', encoding='utf-8') as f:
             return f.read()
     return "Place admin_store.html in the templates/ folder.", 404
+
+
+@admin_store_bp.route('/api/meta')
+@check_auth
+def meta():
+    """Stores/categories for dropdowns, so the HTML never hard-codes them."""
+    cats = sorted(c for c in ALLOWED_CATEGORIES if c != OTHER_CATEGORY) + [OTHER_CATEGORY]
+    return jsonify({
+        'stores': list(_STORE_LIST),
+        'noStoreKey': NO_STORE_KEY,
+        'categories': cats,
+    })
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -283,8 +323,9 @@ def list_products():
             where.append('user_id = ?')
             params.append(f_user)
         if f_search:
-            where.append('barcode LIKE ?')
-            params.append(f'%{f_search}%')
+            like = f'%{f_search}%'
+            where.append('(barcode LIKE ? OR name_korean LIKE ? OR name_english LIKE ?)')
+            params.extend([like, like, like])
         if f_no_photo:
             where.append("(photo_path IS NULL OR photo_path = '')")
         if f_from:
@@ -375,17 +416,37 @@ def edit_product(public_id):
         if verdict is None:
             return jsonify({'error': 'At least one flag required', 'code': 'NO_FLAG'}), 400
 
+        # 'Boshqa' = "not known at any store": refuse it when the barcode
+        # already exists at another store (same rule as the public API).
+        if store == NO_STORE_KEY:
+            conflict = spa._nostore_conflict(conn, barcode, exclude_public_id=public_id)
+            if conflict:
+                return jsonify({
+                    'error': 'This barcode already exists at another store; '
+                             "it can't also be 'Boshqa'.",
+                    'code': 'EXISTS_ELSEWHERE',
+                    'where': conflict['where'],
+                }), 409
+
+        # Text fields: only the keys sent are changed; others keep their value.
+        texts = {}
+        for key, col, maxlen in TEXT_FIELDS:
+            if key in data:
+                texts[col] = str(data.get(key) or '').strip()[:maxlen]
+        text_sql = ''.join(f', {col} = ?' for col in texts)
+
         try:
-            conn.execute('''
+            conn.execute(f'''
                 UPDATE store_products
                 SET barcode = ?, store = ?, category = ?,
                     pork = ?, alcohol = ?, meat = ?, seafood = ?,
                     same_factory = ?, all_halal = ?, ambiguous_ingredient = ?,
-                    verdict = ?, updated_at = ?
+                    verdict = ?, updated_at = ?{text_sql}
                 WHERE public_id = ?
             ''', (barcode, store, category,
                   pork, alcohol, meat, seafood, same_factory, all_halal,
-                  ambiguous_ingredient, verdict, _now_kst_iso(), public_id))
+                  ambiguous_ingredient, verdict, _now_kst_iso(),
+                  *texts.values(), public_id))
             _audit_admin(conn, 'admin_edit', row['id'], public_id)
             conn.commit()
         except sqlite3.IntegrityError:
@@ -463,6 +524,44 @@ def bulk_delete():
                 _delete_photo_file(path)
 
         return jsonify({'success': True, 'deleted': len(rows)})
+    finally:
+        conn.close()
+
+
+@admin_store_bp.route('/api/bulk-category', methods=['POST'])
+@check_auth
+def bulk_category():
+    """Set one category on many rows (e.g. sorting the 'Other' pile)."""
+    data = request.get_json() or {}
+    public_ids = data.get('publicIds') or []
+    category = (data.get('category') or '').strip()
+    if not isinstance(public_ids, list) or not public_ids:
+        return jsonify({'error': 'publicIds list required'}), 400
+    if len(public_ids) > 500:
+        return jsonify({'error': 'Max 500 per request'}), 400
+    if category not in ALLOWED_CATEGORIES:
+        return jsonify({'error': f'Invalid category: {category}'}), 400
+
+    conn = get_db()
+    try:
+        placeholders = ','.join('?' * len(public_ids))
+        rows = conn.execute(
+            f'SELECT id, public_id FROM store_products '
+            f'WHERE public_id IN ({placeholders}) AND category != ?',
+            public_ids + [category]
+        ).fetchall()
+        if rows:
+            ids = [r['public_id'] for r in rows]
+            ph = ','.join('?' * len(ids))
+            conn.execute(
+                f'UPDATE store_products SET category = ?, updated_at = ? '
+                f'WHERE public_id IN ({ph})',
+                [category, _now_kst_iso()] + ids
+            )
+            for r in rows:
+                _audit_admin(conn, 'admin_edit', r['id'], r['public_id'])
+            conn.commit()
+        return jsonify({'success': True, 'updated': len(rows)})
     finally:
         conn.close()
 
@@ -564,6 +663,7 @@ def export_csv():
             'verdict', 'pork', 'alcohol', 'meat', 'seafood',
             'same_factory', 'all_halal', 'ambiguous_ingredient', 'photo_path',
             'user_id', 'created_at', 'updated_at',
+            'name_korean', 'name_english', 'ingredients', 'allergy_info', 'reason',
         ])
         for r in rows:
             try:
@@ -579,6 +679,8 @@ def export_csv():
                 r['verdict'], r['pork'], r['alcohol'], r['meat'], r['seafood'],
                 r['same_factory'], all_halal, ambiguous_ingredient, r['photo_path'] or '',
                 r['user_id'] or '', r['created_at'], r['updated_at'],
+                _col(r, 'name_korean'), _col(r, 'name_english'),
+                _col(r, 'ingredients'), _col(r, 'allergy_info'), _col(r, 'reason'),
             ])
 
         csv_data = buf.getvalue()
