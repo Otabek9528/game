@@ -346,212 +346,146 @@ def serve_photo(filepath):
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# USER-FACING WRITE: ADD PRODUCT (no-store path)
+# USER-FACING WRITE: ADD PRODUCT (deprecated no-store path)
 # ════════════════════════════════════════════════════════════════════════════
 #
-# Used by the new "Add without store" flow in the collector mini-app.
-# Inserts directly into the `products` table (auto-approve).
-#
-# Duplicate-check rule (per user spec):
-#   1. Check store_products.barcode — if found, reject with existsInStore=true
-#   2. Check products.bar_code — if found, reject with existsInMain=true
-#   3. Else INSERT and return the new product
-#
-# Photo handling:
-#   - Accepts base64 dataURL in `photo` field
-#   - Decoded and saved to data/scanner/photos/<barcode>_<unix-ts>.jpg
-#   - The saved path goes into image_path (without "data/" prefix), so the
-#     existing /api/scanner/photo/ serve endpoint finds it.
+# Kept for old clients only; writes into store_products (store='Boshqa') and
+# store_products/photos/ — see the docstring below. Nothing writes to
+# `products` or data/scanner/photos/ anymore.
 
-import base64
-import re as _re
-
+# Folder of photos uploaded by the old no-store flow (still read by the
+# legacy delete endpoint below).
 _SCANNER_PHOTOS_SUBDIR = 'scanner/photos'  # under LOCAL_PHOTOS_DIR
-
-
-def _save_dataurl_photo(data_url, barcode):
-    """
-    Decode a base64 data URL and save under data/scanner/photos/.
-    Returns the relative path stored in image_path (e.g. 'scanner/photos/xxx.jpg').
-    Returns None if input invalid.
-    """
-    if not data_url or not isinstance(data_url, str):
-        return None
-    # data:image/jpeg;base64,XXXX
-    m = _re.match(r'^data:image/(\w+);base64,(.+)$', data_url)
-    if not m:
-        return None
-    ext = m.group(1).lower()
-    if ext not in ('jpeg', 'jpg', 'png', 'webp'):
-        return None
-    if ext == 'jpeg':
-        ext = 'jpg'
-    try:
-        raw = base64.b64decode(m.group(2))
-    except Exception:
-        return None
-    if not raw or len(raw) > 10 * 1024 * 1024:  # 10MB cap
-        return None
-
-    out_dir = os.path.join(LOCAL_PHOTOS_DIR, _SCANNER_PHOTOS_SUBDIR)
-    os.makedirs(out_dir, exist_ok=True)
-
-    # Sanitize barcode for filename
-    safe_bc = _re.sub(r'[^A-Za-z0-9_-]', '_', barcode or 'noscan')[:32]
-    ts = int(datetime.now(KST).timestamp())
-    filename = f'{safe_bc}_{ts}.{ext}'
-    full = os.path.join(out_dir, filename)
-    with open(full, 'wb') as f:
-        f.write(raw)
-
-    return f'{_SCANNER_PHOTOS_SUBDIR}/{filename}'
 
 
 @barcode_scanner_bp.route('/api/scanner/product/add', methods=['POST'])
 def add_product_public():
     """
-    DEPRECATED — the "+ Boshqa" button now posts to /api/store/product/add
-    with store='Boshqa' (see store_config.py). Kept only so stale cached
-    clients don't break; anything it writes is picked up by
-    migrate_nostore_to_store_products.py. Remove once nothing calls it.
+    DEPRECATED compatibility endpoint for the old no-store ("+ Boshqa") flow.
 
-    Public add endpoint for the no-store path. Auto-approves into `products`.
+    The current collector posts to /api/store/product/add with store='Boshqa'.
+    This route only exists for old callers (cached copies of the collector,
+    the old NO_STORE_OPTION page). Since the products -> store_products
+    merge it no longer touches `products`: it writes a store_products row
+    with store='Boshqa' and saves the photo in store_products/photos/,
+    exactly like the store endpoint. Responses keep the old shape so old
+    clients still render them.
 
-    Required JSON fields:
-      barcode               (string)
-      category              (string) — content_desc3
-      pork, alcohol, meat, seafood, sameFactory, ambiguousIngredient  (bools)
-      photo                 (base64 data URL) — required
-    Optional:
-      nameKorean, nameEnglish, ingredients, allergyInfo, reason, userId
-
-    Returns 201 on success: {success: true, product: {...}}
-    Returns 409 on duplicate:
-      {success: false, error: '...', existsInStore: bool, existsInMain: bool,
-       existingProduct: {...}}  (existingProduct only present if existsInMain)
+    Request JSON (old shape):
+      barcode, category, pork, alcohol, meat, seafood, sameFactory,
+      ambiguousIngredient, photo (base64 data URL, required)
+      optional: nameKorean, nameEnglish, ingredients, allergyInfo, reason, userId
     """
-    data = request.get_json() or {}
+    import uuid
+    import store_products_api as spa
+    from store_config import NO_STORE_KEY, ALLOWED_CATEGORIES, OTHER_CATEGORY
+
+    data = request.get_json(silent=True) or {}
     barcode = (data.get('barcode') or '').strip()
     if not barcode:
         return jsonify({'success': False, 'error': 'barcode required'}), 400
-
     photo = data.get('photo')
     if not photo:
         return jsonify({'success': False, 'error': 'photo required'}), 400
 
-    conn = get_db()
+    category = (data.get('category') or '').strip()
+    if category not in ALLOWED_CATEGORIES:
+        category = OTHER_CATEGORY
+
+    pork    = 1 if data.get('pork') else 0
+    alcohol = 1 if data.get('alcohol') else 0
+    meat    = 1 if data.get('meat') else 0
+    seafood = 1 if data.get('seafood') else 0
+    same_factory = 1 if data.get('sameFactory') else 0
+    ambiguous = 1 if data.get('ambiguousIngredient') else 0
+    # Old clients don't send allHalal: "nothing flagged" means all halal.
+    all_halal = 0 if (pork or alcohol or meat or seafood or same_factory or ambiguous) else 1
+    verdict = spa._determine_verdict(bool(pork), bool(alcohol), bool(meat), bool(seafood),
+                                     bool(same_factory), bool(all_halal), bool(ambiguous))
+    user_id = str(data.get('userId') or '').strip()
+    texts = {
+        'name_korean':  (data.get('nameKorean')  or '').strip() or None,
+        'name_english': (data.get('nameEnglish') or '').strip() or None,
+        'ingredients':  (data.get('ingredients') or '').strip() or None,
+        'allergy_info': (data.get('allergyInfo') or '').strip() or None,
+        'reason':       (data.get('reason')      or '').strip() or None,
+    }
+
+    conn = spa.get_db()   # also makes sure the descriptive columns exist
     try:
-        # 1. Check store_products (all stores, all rows)
-        store_hit = conn.execute(
-            'SELECT 1 FROM store_products WHERE barcode = ? LIMIT 1', (barcode,)
-        ).fetchone()
-        if store_hit:
+        # Same rule as the store endpoint for Boshqa: refuse if the barcode is
+        # already at any store or still in the legacy products table.
+        conflict = spa._nostore_conflict(conn, barcode)
+        if conflict:
+            existing = conflict['product']
             return jsonify({
                 'success': False,
-                'error': 'Already in store_products',
-                'existsInStore': True,
-                'existsInMain': False,
+                'error': 'Already in database',
+                'existsInStore': conflict['where'] == 'store',
+                'existsInMain':  conflict['where'] == 'main',
+                'existingProduct': _store_dict_to_old_shape(existing) if existing else None,
             }), 409
 
-        # 2. Check products (main DB)
-        main_hit = conn.execute(
-            'SELECT * FROM products WHERE bar_code = ? LIMIT 1', (barcode,)
-        ).fetchone()
-        if main_hit:
-            return jsonify({
-                'success': False,
-                'error': 'Already in main products',
-                'existsInStore': False,
-                'existsInMain': True,
-                'existingProduct': _row_to_product_public(main_hit),
-            }), 409
-
-        # 3. Save photo before insert (cheap, reversible if insert fails)
-        image_path = _save_dataurl_photo(photo, barcode)
-        if not image_path:
+        try:
+            photo_path = spa._save_photo(barcode, photo)   # -> store_products/photos/
+        except Exception:
             return jsonify({'success': False, 'error': 'Invalid photo data'}), 400
 
-        # 4. Build row
-        pork    = 1 if data.get('pork') else 0
-        alcohol = 1 if data.get('alcohol') else 0
-        meat    = 1 if data.get('meat') else 0
-        seafood = 1 if data.get('seafood') else 0
-        same_factory_str = '1' if data.get('sameFactory') else '0'
-        ambiguous_int = 1 if data.get('ambiguousIngredient') else 0
-
-        summary_en  = _make_summary_en(pork, alcohol, meat, seafood)
-        summary_uzb = _make_summary_uzb(pork, alcohol, meat, seafood)
-
-        name_korean  = (data.get('nameKorean')  or '').strip() or None
-        name_english = (data.get('nameEnglish') or '').strip() or None
-        category     = (data.get('category')    or '').strip() or None
-        ingredients  = (data.get('ingredients') or '').strip() or None
-        allergy_info = (data.get('allergyInfo') or '').strip() or None
-        reason       = (data.get('reason')      or '').strip() or None
-
-        user_id = (data.get('userId') or '').strip() or None
-        now = _now_kst_iso()
-
+        public_id = str(uuid.uuid4())
+        now = spa._now_kst().isoformat()
+        cols = ', '.join(texts)
         try:
-            cur = conn.execute('''
-                INSERT INTO products (
-                    bar_code, name_korean, name_english, content_desc3,
-                    summary, summary_uzb, ingredients, allergy_info, reason,
-                    img_link, Same_factory, ambiguous_ingredient,
-                    user_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (
-                barcode, name_korean, name_english, category,
-                summary_en, summary_uzb, ingredients, allergy_info, reason,
-                image_path, same_factory_str, ambiguous_int,
-                user_id, now, now,
-            ))
-            new_id = cur.lastrowid
+            cur = conn.execute(f'''
+                INSERT INTO store_products
+                (public_id, barcode, store, category, photo_path,
+                 pork, alcohol, meat, seafood, same_factory, all_halal,
+                 ambiguous_ingredient, verdict, user_id, created_at, updated_at, {cols})
+                VALUES ({', '.join('?' * (16 + len(texts)))})
+            ''', (public_id, barcode, NO_STORE_KEY, category, photo_path,
+                  pork, alcohol, meat, seafood, same_factory, all_halal,
+                  ambiguous, verdict, user_id, now, now, *texts.values()))
+            spa._audit(conn, 'add_legacy_endpoint', cur.lastrowid, public_id, user_id)
+            conn.commit()
         except sqlite3.IntegrityError:
-            # Race: someone inserted same barcode between our check and our insert
-            # Clean up the photo we wrote and report duplicate
-            try:
-                os.remove(os.path.join(LOCAL_PHOTOS_DIR, image_path))
-            except Exception:
-                pass
-            existing = conn.execute(
-                'SELECT * FROM products WHERE bar_code = ? LIMIT 1', (barcode,)
-            ).fetchone()
-            return jsonify({
-                'success': False,
-                'error': 'Already in main products (race)',
-                'existsInStore': False,
-                'existsInMain': True,
-                'existingProduct': _row_to_product_public(existing) if existing else None,
-            }), 409
+            spa._delete_photo_file(photo_path)
+            return jsonify({'success': False, 'error': 'Already in database (race)',
+                            'existsInStore': True, 'existsInMain': False,
+                            'existingProduct': None}), 409
 
-        # 5. Audit (use the products_audit table)
-        try:
-            ip = request.headers.get('X-Forwarded-For', request.remote_addr) or ''
-            ua = (request.headers.get('User-Agent') or '')[:500]
-            conn.execute('''
-                INSERT INTO products_audit
-                    (action, product_id, barcode, user_id, ip, user_agent, diff, at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ''', ('public_add', new_id, barcode, str(user_id or 'public-add'), ip, ua,
-                  f'no-store add: cat={category!r} flags=p{pork}a{alcohol}m{meat}s{seafood} sf={same_factory_str} amb={ambiguous_int}',
-                  now))
-        except Exception:
-            pass
-
-        conn.commit()
-
-        new_row = conn.execute('SELECT * FROM products WHERE id = ?', (new_id,)).fetchone()
-        return jsonify({
-            'success': True,
-            'product': _row_to_product_public(new_row),
-        }), 201
+        row = conn.execute('SELECT * FROM store_products WHERE public_id = ?', (public_id,)).fetchone()
+        return jsonify({'success': True, 'product': _store_dict_to_old_shape(spa._row_to_dict(row))}), 201
     except Exception as e:
         conn.rollback()
         return jsonify({'success': False, 'error': str(e)}), 500
     finally:
         conn.close()
 
+
+def _store_dict_to_old_shape(p):
+    """store_products dict -> the old /api/scanner/product response shape
+    (halol/harom/shubhali vocabulary) that old clients expect."""
+    vmap = {'joiz': 'halol', 'nojoiz': 'harom', 'shubhali': 'shubhali'}
+    return {
+        'found':        True,
+        'id':           p.get('publicId'),
+        'name':         p.get('name') or '',
+        'nameEnglish':  p.get('nameEnglish') or '',
+        'barcode':      p.get('barcode') or '',
+        'image':        p.get('image') or '',
+        'pork':         p.get('pork'),
+        'alcohol':      p.get('alcohol'),
+        'meat':         p.get('meat'),
+        'seafood':      p.get('seafood'),
+        'sameFactory':  p.get('sameFactory'),
+        'ambiguousIngredient': p.get('ambiguousIngredient'),
+        'verdict':      vmap.get(p.get('verdict'), 'shubhali'),
+        'ingredients':  p.get('ingredients') or '',
+        'allergyInfo':  p.get('allergyInfo') or '',
+        'category':     p.get('category') or '',
+        'summaryUzb':   '',
+        'userId':       p.get('userId') or None,
+        'store':        p.get('store'),
+    }
 
 # ════════════════════════════════════════════════════════════════════════════
 # USER-FACING: MINE — list main-DB products owned by a user
