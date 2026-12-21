@@ -209,6 +209,7 @@ window.StoreUI = (() => {
     'Condiments/Sauces': 'Sous va ziravorlar',
     'Fruits/Vegetables': 'Meva va sabzavot',
     'Dried Food':        'Quruq mahsulot',
+    'Other':             'Turli mahsulotlar',
   };
 
   const VERDICT_LABELS = {
@@ -280,8 +281,17 @@ window.StoreUI = (() => {
       </div>`;
   }
 
-  function renderAlreadyAdded(product) {
+  const ALREADY_ADDED_TITLE_DEFAULT = "Bu mahsulot ushbu do'konda allaqachon qo'shilgan";
+
+  /**
+   * @param {object} product
+   * @param {string} [title] - optional heading override (e.g. Boshqa, where
+   *                           the existing entry may be at another store)
+   */
+  function renderAlreadyAdded(product, title) {
     els().alreadyAddedPreview.innerHTML = buildProductPreview(product);
+    const h = document.querySelector('#stateAlreadyAdded .result-card__title');
+    if (h) h.textContent = title || ALREADY_ADDED_TITLE_DEFAULT;
   }
 
   /**

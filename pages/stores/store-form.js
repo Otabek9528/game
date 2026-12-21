@@ -45,7 +45,7 @@ window.StoreForm = (() => {
     barcode = _barcode;
     targetStore = _store;
     StoreUI.setFormBarcode(barcode);
-    StoreUI.setSelectedStoreLabels(targetStore == null ? "🌐 Asosiy baza" : targetStore);
+    StoreUI.setSelectedStoreLabels(targetStore);
     StoreUI.showPrefillBanner(false);
     StoreUI.showPhotoEmpty();
     StoreUI.showState('stateForm');
@@ -294,9 +294,7 @@ window.StoreForm = (() => {
 
     const payload = {
       barcode: barcode,
-      // store omitted when null (no-store mode) — store-app.js strips it anyway,
-      // but keeping conditional avoids sending a null to the store endpoint.
-      ...(targetStore != null ? { store: targetStore } : {}),
+      store: targetStore,
       category: category,
       pork: flags.pork,
       alcohol: flags.alcohol,

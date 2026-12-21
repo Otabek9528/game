@@ -493,6 +493,7 @@ const I18N = {
     'bc.cat.Condiments/Sauces': { uz: 'Ziravor/Souslar',   ru: 'Приправы / Соусы',   en: 'Condiments / Sauces' },
     'bc.cat.Fruits/Vegetables': { uz: 'Meva/Sabzavot',     ru: 'Фрукты / Овощи',     en: 'Fruits / Vegetables' },
     'bc.cat.Dried Food':        { uz: 'Quritilgan',          ru: 'Сушёные',            en: 'Dried Food' },
+    'bc.cat.Other':             { uz: 'Turli mahsulotlar',   ru: 'Разное',             en: 'Other' },
 
  
     // ============================================
@@ -573,6 +574,7 @@ const I18N = {
     'bc.stores.sub':       { uz: 'Do\'kon tanlang va mahsulotlarini ko\'ring', ru: 'Выберите магазин, чтобы увидеть его товары', en: 'Pick a store to browse its products' },
     'bc.stores.products':  { uz: 'ta mahsulot', ru: 'товаров', en: 'products' },
     'bc.stores.soon':      { uz: 'Yaqinda', ru: 'Скоро', en: 'Soon' },
+    'bc.stores.other':     { uz: 'Boshqa', ru: 'Другие', en: 'Other' },
     'bc.stores.loadError': { uz: 'Do\'konlar yuklanmadi', ru: 'Не удалось загрузить магазины', en: 'Could not load stores' },
     'bc.stores.empty':     { uz: 'Hozircha do\'konlar mavjud emas', ru: 'Магазинов пока нет', en: 'No stores available yet' },
  

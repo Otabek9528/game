@@ -23,12 +23,8 @@ import sqlite3
 
 DB_PATH = '/home/ubuntu/vegukin_api/data/products.sqlite'
 
-ALLOWED_STORES = ['No Brand', 'Emart24', '7-Eleven', 'GS25', 'CU', 'Daiso']
-ALLOWED_CATEGORIES = {
-    'Drinks', 'Snacks', 'Sweets', 'Ice Cream', 'Baked Goods',
-    'Cup Noodles/Ramen', 'Lunchbox/Dosirak', 'Dairy', 'Canned Food',
-    'Frozen Food', 'Condiments/Sauces', 'Fruits/Vegetables', 'Dried Food'
-}
+from store_config import ALLOWED_STORES  # includes the 'Boshqa' no-store bucket
+from store_config import ALLOWED_CATEGORIES  # shared list, includes 'Other'
 
 MAX_PAGE_LIMIT = 50
 DEFAULT_PAGE_LIMIT = 20
@@ -117,17 +113,25 @@ def _store_row_to_product(row, legacy_enrich=None):
     except (IndexError, KeyError):
         ambiguous_ingredient = False
 
-    name = ''
-    name_english = ''
-    ingredients = ''
-    allergy_info = ''
+    def _own(key):
+        try:
+            return row[key] or ''
+        except (IndexError, KeyError):
+            return ''
+
+    # Descriptive text now lives on store_products itself (migrated from the
+    # old `products` table). Fall back to `products` while it still exists.
+    name = _own('name_korean')
+    name_english = _own('name_english')
+    ingredients = _own('ingredients')
+    allergy_info = _own('allergy_info')
     summary_uzb = ''
 
     if legacy_enrich:
-        name = legacy_enrich['name_korean'] or ''
-        name_english = legacy_enrich['name_english'] or ''
-        ingredients = legacy_enrich['ingredients'] or ''
-        allergy_info = legacy_enrich['allergy_info'] or ''
+        name = name or legacy_enrich['name_korean'] or ''
+        name_english = name_english or legacy_enrich['name_english'] or ''
+        ingredients = ingredients or legacy_enrich['ingredients'] or ''
+        allergy_info = allergy_info or legacy_enrich['allergy_info'] or ''
         summary_uzb = legacy_enrich['summary_uzb'] or ''
 
     return {

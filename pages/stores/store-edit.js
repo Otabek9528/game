@@ -8,7 +8,7 @@
 
 window.StoreEdit = (() => {
 
-  const STORES = ['GS25', 'CU', '7-Eleven', 'Emart24', 'No Brand', 'Daiso'];
+  const STORES = ['GS25', 'CU', '7-Eleven', 'Emart24', 'No Brand', 'Daiso', 'Boshqa'];
 
   const STORE_CLS = {
     'GS25':     'store-card--gs25',
@@ -17,6 +17,7 @@ window.StoreEdit = (() => {
     'Emart24':  'store-card--emart',
     'No Brand': 'store-card--nobrand',
     'Daiso':    'store-card--daiso',
+    'Boshqa':   'store-card--nostore',
   };
 
   const STORE_LOGO = {
@@ -26,6 +27,7 @@ window.StoreEdit = (() => {
     'Emart24':  'emart<em>24</em>',
     'No Brand': 'No Brand',
     'Daiso':    'DAISO',
+    'Boshqa':   '+ Boshqa',
   };
 
   // ----- session state -----
@@ -198,6 +200,7 @@ window.StoreEdit = (() => {
       ['Condiments/Sauces','🧂','Sous va ziravorlar'],
       ['Fruits/Vegetables','🥬','Meva va sabzavot'],
       ['Dried Food','🌾','Quruq mahsulot'],
+      ['Other','📦','Turli mahsulotlar'],
     ];
     return cats.map(([k,ic,lbl]) => `
       <button class="cat-chip ${k === active ? 'cat-chip--active' : ''}" data-cat="${_esc(k)}" type="button">
@@ -558,6 +561,9 @@ window.StoreEdit = (() => {
       if (resp.status === 404) msg = "Yozuv topilmadi. U o'chirilgan bo'lishi mumkin.";
       if (data && data.code === 'DUPLICATE') {
         msg = "Tanlangan do'konda ushbu shtrix-kod allaqachon mavjud.";
+      }
+      if (data && data.code === 'EXISTS_ELSEWHERE') {
+        msg = "Bu shtrix-kod boshqa do'konda yoki asosiy bazada mavjud — \"Boshqa\"ga o'tkazib bo'lmaydi.";
       }
       if (data && data.code === 'NO_FLAG') {
         msg = "Kamida bitta belgi kerak.";

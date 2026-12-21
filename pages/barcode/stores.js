@@ -28,6 +28,26 @@ window.Stores = (() => {
     return fallback;
   }
 
+  // Virtual store for products added via "+ Boshqa" (no store picked).
+  // Has no logo file — rendered with an emoji tile instead.
+  const NO_STORE_KEY = 'Boshqa';
+  const NO_STORE_EMOJI = '🛒';
+
+  function _displayName(store) {
+    return store === NO_STORE_KEY ? _t('bc.stores.other', 'Boshqa') : store;
+  }
+
+  function _emblemHtml(store) {
+    if (store === NO_STORE_KEY) {
+      return `<span class="store-card__emblem store-card__emblem--emoji" aria-hidden="true">${NO_STORE_EMOJI}</span>`;
+    }
+    return `<img class="store-card__emblem"
+                 src="${_emblemSrc(store)}"
+                 alt="${_escHtml(store)}"
+                 loading="lazy"
+                 onerror="this.style.display='none'" />`;
+  }
+
   function _emblemSrc(store) {
     const file = EMBLEM_FILES[store] || '';
     return `../../assets/stores/${file}`;
@@ -96,14 +116,10 @@ window.Stores = (() => {
       return `
         <button class="${classes.join(' ')}" data-store="${_escHtml(s.store)}" type="button">
           <div class="store-card__emblem-wrap">
-            <img class="store-card__emblem"
-                 src="${_emblemSrc(s.store)}"
-                 alt="${_escHtml(s.store)}"
-                 loading="lazy"
-                 onerror="this.style.display='none'" />
+            ${_emblemHtml(s.store)}
           </div>
           <div class="store-card__body">
-            <span class="store-card__name">${_escHtml(s.store)}</span>
+            <span class="store-card__name">${_escHtml(_displayName(s.store))}</span>
             <span class="store-card__count">
               <strong>${s.count}</strong> ${_escHtml(productLabel)}
             </span>

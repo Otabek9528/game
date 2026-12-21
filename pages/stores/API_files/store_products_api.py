@@ -47,12 +47,12 @@ DB_PATH = '/home/ubuntu/vegukin_api/data/products.sqlite'
 STORE_PHOTO_DIR = '/home/ubuntu/vegukin_api/data/store_products/photos'
 LOCAL_PHOTOS_DIR = '/home/ubuntu/vegukin_api/data'
 
-ALLOWED_STORES = {'GS25', 'CU', '7-Eleven', 'Emart24', 'No Brand', 'Daiso'}
-ALLOWED_CATEGORIES = {
-    'Drinks', 'Snacks', 'Sweets', 'Ice Cream', 'Baked Goods',
-    'Cup Noodles/Ramen', 'Lunchbox/Dosirak', 'Dairy', 'Canned Food',
-    'Frozen Food', 'Condiments/Sauces', 'Fruits/Vegetables', 'Dried Food'
-}
+from store_config import ALLOWED_STORES as _STORE_LIST, NO_STORE_KEY
+ALLOWED_STORES = set(_STORE_LIST)  # includes the 'Boshqa' no-store bucket
+from store_config import ALLOWED_CATEGORIES  # shared list, includes 'Other'
+
+# Text columns migrated from the old `products` table.
+DESCRIPTIVE_COLUMNS = ('name_korean', 'name_english', 'ingredients', 'allergy_info', 'reason')
 
 # ============================================
 # BLUEPRINT
@@ -118,6 +118,11 @@ def _ensure_tables(conn):
             conn.execute('ALTER TABLE store_products ADD COLUMN all_halal INTEGER DEFAULT 0')
         if 'ambiguous_ingredient' not in cols:
             conn.execute('ALTER TABLE store_products ADD COLUMN ambiguous_ingredient INTEGER DEFAULT 0')
+        # Descriptive text carried over from the old `products` table
+        # (see migrate_products_table.py). Empty for collector submissions.
+        for c in DESCRIPTIVE_COLUMNS:
+            if c not in cols:
+                conn.execute(f'ALTER TABLE store_products ADD COLUMN {c} TEXT')
     except Exception:
         pass
     conn.commit()
@@ -190,6 +195,42 @@ def _photo_path_exists_in_db(conn, rel_path):
     return row is not None
 
 
+def _nostore_conflict(conn, barcode, exclude_public_id=None):
+    """
+    "Boshqa" means "not known at any specific store". A Boshqa entry is
+    refused when the barcode already exists at any store (including another
+    Boshqa row) or in the legacy main `products` table.
+    Returns None, or a dict: {'where': 'store'|'main', 'product': dict|None}.
+    """
+    sql = 'SELECT * FROM store_products WHERE barcode = ?'
+    params = [barcode]
+    if exclude_public_id:
+        sql += ' AND public_id != ?'
+        params.append(exclude_public_id)
+    sql += ' ORDER BY created_at DESC LIMIT 1'
+    row = conn.execute(sql, tuple(params)).fetchone()
+    if row:
+        return {'where': 'store', 'product': _row_to_dict(row)}
+    try:
+        main = conn.execute(
+            'SELECT 1 FROM products WHERE bar_code = ? LIMIT 1', (barcode,)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        main = None  # products table missing (e.g. test DB)
+    if main:
+        return {'where': 'main', 'product': None}
+    return None
+
+
+def _nostore_conflict_response(conflict):
+    return jsonify({
+        'error': 'This barcode is already in the database.',
+        'code': 'EXISTS_ELSEWHERE',
+        'where': conflict['where'],
+        'existing': conflict['product'],
+    }), 409
+
+
 def _row_to_dict(row):
     if not row:
         return None
@@ -223,7 +264,20 @@ def _row_to_dict(row):
         'userId': row['user_id'] or '',
         'createdAt': row['created_at'],
         'updatedAt': row['updated_at'],
+        'name':        _col(row, 'name_korean'),
+        'nameEnglish': _col(row, 'name_english'),
+        'ingredients': _col(row, 'ingredients'),
+        'allergyInfo': _col(row, 'allergy_info'),
+        'reason':      _col(row, 'reason'),
     }
+
+
+def _col(row, key):
+    """Optional text column ('' when missing on old schemas or NULL)."""
+    try:
+        return row[key] or ''
+    except (IndexError, KeyError):
+        return ''
 
 
 def _audit(conn, action, product_id, public_id, user_id):
@@ -326,6 +380,12 @@ def add_product():
             }), 400
 
         conn = get_db()
+
+        if store == NO_STORE_KEY:
+            conflict = _nostore_conflict(conn, barcode)
+            if conflict:
+                conn.close()
+                return _nostore_conflict_response(conflict)
 
         photo_path = ''
         photo_b64 = data.get('photo', '')
@@ -486,6 +546,12 @@ def edit_product(public_id):
                 'error': 'At least one flag must be selected',
                 'code': 'NO_FLAG'
             }), 400
+
+        if store == NO_STORE_KEY:
+            conflict = _nostore_conflict(conn, barcode, exclude_public_id=public_id)
+            if conflict:
+                conn.close()
+                return _nostore_conflict_response(conflict)
 
         new_photo_path = row['photo_path']
         photo_b64 = data.get('photo', '')

@@ -40,6 +40,10 @@
   // APP STATE
   // ============================================
   let selectedStore = null;
+  // "+ Boshqa" — products with no specific store. Stored in store_products
+  // like any other store; must match NO_STORE_KEY in store_config.py.
+  const NO_STORE_KEY = 'Boshqa';
+  const ALREADY_IN_DB_TITLE = "Bu mahsulot bazada allaqachon mavjud";
   let lastBarcode = null;
   let lastScannedAt = 0;
 
@@ -129,46 +133,6 @@
       return;
     }
 
-    // No-store mode: skip the store-side /api/store/check call. Quickly probe
-    // the main products table; if found, show the existing "already added"
-    // state, else open the blank form. The /add endpoint will also do its
-    // own dup check across BOTH tables as a final safety net.
-    if (selectedStore === null) {
-      try {
-        const r = await fetch(`${API_BASE}/api/scanner/product/${encodeURIComponent(barcode)}`);
-        const d = await r.json();
-        if (d && d.found) {
-          _stopScanner();
-          // Reshape main-DB product into the schema renderAlreadyAdded expects.
-          // Main vocab (halol/harom/shubhali) → store vocab (joiz/nojoiz/shubhali).
-          const vmap = { halol: 'joiz', harom: 'nojoiz', shubhali: 'shubhali' };
-          const reshaped = {
-            barcode:  d.barcode,
-            store:    "🌐 Asosiy baza",
-            category: d.category || '',
-            verdict:  vmap[d.verdict] || 'joiz',
-            image:    d.image || '',
-            pork:     d.pork, alcohol: d.alcohol, meat: d.meat, seafood: d.seafood,
-            sameFactory: d.sameFactory,
-            ambiguousIngredient: d.ambiguousIngredient,
-          };
-          StoreUI.renderAlreadyAdded(reshaped);
-          StoreUI.showState('stateAlreadyAdded');
-          return;
-        }
-        // Not found in main — open blank form
-        _stopScanner();
-        StoreForm.openBlank(barcode, null);
-        return;
-      } catch (e) {
-        // Network/parse error → fall through to the blank form rather than block.
-        console.warn('main-DB check failed, opening blank form:', e);
-        _stopScanner();
-        StoreForm.openBlank(barcode, null);
-        return;
-      }
-    }
-
     try {
       const url = `${API_BASE}/api/store/check/${encodeURIComponent(selectedStore)}/${encodeURIComponent(barcode)}`;
       const { ok, data, error } = window.StoreUtils
@@ -194,6 +158,26 @@
         return;
       }
 
+      // 2a) Boshqa: a product already known at any store can't be added
+      //     to Boshqa — show the existing entry instead of a cross-store prompt.
+      if (selectedStore === NO_STORE_KEY && data.other_stores && data.other_stores.length > 0) {
+        _stopScanner();
+        StoreUI.renderAlreadyAdded(data.other_stores[0], ALREADY_IN_DB_TITLE);
+        StoreUI.showState('stateAlreadyAdded');
+        return;
+      }
+
+      // 2b) Boshqa: also check the legacy main DB before opening the form.
+      if (selectedStore === NO_STORE_KEY) {
+        const legacy = await _findInMainDb(barcode);
+        if (legacy) {
+          _stopScanner();
+          StoreUI.renderAlreadyAdded(legacy, ALREADY_IN_DB_TITLE);
+          StoreUI.showState('stateAlreadyAdded');
+          return;
+        }
+      }
+
       // 2) Barcode exists at other stores → cross-store prompt
       if (data.other_stores && data.other_stores.length > 0) {
         _stopScanner();
@@ -214,6 +198,32 @@
     } catch (e) {
       console.error('check failed:', e);
       StoreUI.showError("Ulanish xatoligi", "Serverga ulanib bo'lmadi. Qaytadan urinib ko'ring.");
+    }
+  }
+
+  // Legacy main-DB lookup (products table). Returns a product reshaped to the
+  // store-card schema, or null when not found / on network error (the /add
+  // endpoint re-checks server-side anyway).
+  async function _findInMainDb(barcode) {
+    try {
+      const r = await fetch(`${API_BASE}/api/scanner/product/${encodeURIComponent(barcode)}`);
+      const d = await r.json();
+      if (!d || !d.found) return null;
+      // Main vocab (halol/harom/shubhali) → store vocab (joiz/nojoiz/shubhali).
+      const vmap = { halol: 'joiz', harom: 'nojoiz', shubhali: 'shubhali' };
+      return {
+        barcode:  d.barcode,
+        store:    "🌐 Asosiy baza",
+        category: d.category || '',
+        verdict:  vmap[d.verdict] || 'joiz',
+        image:    d.image || '',
+        pork: d.pork, alcohol: d.alcohol, meat: d.meat, seafood: d.seafood,
+        sameFactory: d.sameFactory,
+        ambiguousIngredient: d.ambiguousIngredient,
+      };
+    } catch (e) {
+      console.warn('main-DB check failed, continuing:', e);
+      return null;
     }
   }
 
@@ -272,19 +282,7 @@
     StoreUI.showState('stateSubmitting');
     payload.userId = tgUserId;
 
-    // No-store mode: route to the main-DB add endpoint instead.
-    // The form set payload.store = null/__NOSTORE__ — strip it for the
-    // /api/scanner/product/add endpoint, which doesn't expect a store.
-    const isNoStore = (selectedStore === null);
-    const submitUrl = isNoStore
-      ? `${API_BASE}/api/scanner/product/add`
-      : `${API_BASE}/api/store/product/add`;
-    if (isNoStore) {
-      delete payload.store;
-      // allHalal is a store-side concept; main DB doesn't track it.
-      // The 4 individual haram flags + ambiguous already capture the same info.
-      delete payload.allHalal;
-    }
+    const submitUrl = `${API_BASE}/api/store/product/add`;
 
     try {
       const { ok, status, data, error } = window.StoreUtils
@@ -313,53 +311,23 @@
         return;
       }
 
-      // No-store duplicate (409): show "already added" with the existing product.
-      if (isNoStore && status === 409 && (data.existsInStore || data.existsInMain)) {
-        const ep = data.existingProduct;
-        const vmap = { halol: 'joiz', harom: 'nojoiz', shubhali: 'shubhali' };
-        const reshaped = ep ? {
-          barcode: ep.barcode,
-          store:   data.existsInStore ? "Do'kon bazasida mavjud" : "🌐 Asosiy baza",
-          category: ep.category || '',
-          verdict: vmap[ep.verdict] || 'joiz',
-          image:   ep.image || '',
-          pork: ep.pork, alcohol: ep.alcohol, meat: ep.meat, seafood: ep.seafood,
-          sameFactory: ep.sameFactory,
-          ambiguousIngredient: ep.ambiguousIngredient,
-        } : {
-          barcode: payload.barcode,
-          store:   data.existsInStore ? "Do'kon bazasida mavjud" : "🌐 Asosiy baza",
-          verdict: 'shubhali',
-        };
-        StoreUI.renderAlreadyAdded(reshaped);
-        StoreUI.showState('stateAlreadyAdded');
-        return;
+      // Boshqa duplicate (409 EXISTS_ELSEWHERE): barcode is already at some
+      // store or in the legacy main DB → show the existing entry.
+      if (status === 409 && data.code === 'EXISTS_ELSEWHERE') {
+        const existing = data.existing ||
+          (data.where === 'main' ? await _findInMainDb(payload.barcode) : null);
+        if (existing) {
+          StoreUI.renderAlreadyAdded(existing, ALREADY_IN_DB_TITLE);
+          StoreUI.showState('stateAlreadyAdded');
+          _crossStoreContext = null;
+          lastBarcode = null;
+          return;
+        }
       }
 
       if (ok && data.success) {
-        // No-store success: reshape the main-DB product to the success-card schema
-        let successProduct = data.product;
-        if (isNoStore && successProduct) {
-          const vmap = { halol: 'joiz', harom: 'nojoiz', shubhali: 'shubhali' };
-          successProduct = {
-            publicId: String(successProduct.id || ''),
-            barcode:  successProduct.barcode,
-            store:    "🌐 Asosiy baza",
-            category: successProduct.category || '',
-            verdict:  vmap[successProduct.verdict] || 'joiz',
-            image:    successProduct.image || '',
-            pork:     successProduct.pork,
-            alcohol:  successProduct.alcohol,
-            meat:     successProduct.meat,
-            seafood:  successProduct.seafood,
-            sameFactory: successProduct.sameFactory,
-            ambiguousIngredient: successProduct.ambiguousIngredient,
-            createdAt: new Date().toISOString(),
-            userId: tgUserId,
-            source: 'main',
-          };
-        }
-        StoreUI.setSelectedStoreLabels(isNoStore ? "🌐 Asosiy baza" : selectedStore);
+        const successProduct = data.product;
+        StoreUI.setSelectedStoreLabels(selectedStore);
         StoreUI.renderSuccess(successProduct);
         StoreUI.showState('stateSuccess');
         _crossStoreContext = null;
@@ -402,6 +370,9 @@
       if (data && data.code === 'DUPLICATE') {
         title = "Bu do'konda allaqachon qo'shilgan";
         msg = "Ushbu shtrix-kod allaqachon tanlangan do'kon uchun ro'yxatdan o'tgan.";
+      } else if (data && data.code === 'EXISTS_ELSEWHERE') {
+        title = "Bu mahsulot bazada allaqachon mavjud";
+        msg = "Ushbu shtrix-kod boshqa do'konda yoki asosiy bazada ro'yxatdan o'tgan.";
       } else if (data && data.code === 'NO_FLAG') {
         title = "Belgilar tanlanmagan";
         msg = "Kamida bitta belgini tanlang.";
@@ -586,17 +557,9 @@
       const card = ev.target.closest('.store-card');
       if (!card) return;
       const storeAttr = card.getAttribute('data-store');
-      if (storeAttr === '__NOSTORE__') {
-        // No-store path: same UI flow, different submit endpoint.
-        // selectedStore stays null; labels show a friendly placeholder.
-        selectedStore = null;
-        StoreUI.setSelectedStoreCard(null);
-        StoreUI.setSelectedStoreLabels("🌐 Asosiy baza");
-      } else {
-        selectedStore = storeAttr;
-        StoreUI.setSelectedStoreCard(selectedStore);
-        StoreUI.setSelectedStoreLabels(selectedStore);
-      }
+      selectedStore = storeAttr;
+      StoreUI.setSelectedStoreCard(selectedStore);
+      StoreUI.setSelectedStoreLabels(selectedStore);
       // Short delay so the selection animation is visible before transition
       setTimeout(goPermission, 180);
     });
