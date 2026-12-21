@@ -60,6 +60,8 @@ window.UI = (() => {
     shubhali: { emoji: '⚠️', cls: 'shubhali',    labelKey: 'bc.verdictShubhali',    descKey: 'bc.verdictShubhaliDesc' }
   };
 
+  const NO_STORE_KEY = 'Boshqa';  // "+ Boshqa" bucket — see store_config.py
+
   const EMBLEM_FILES = {
     'No Brand': 'nobrand.png', 'Emart24': 'emart24.png', '7-Eleven': '7_11.png',
     'GS25': 'gs25.png', 'CU': 'cu.png', 'Daiso': 'daiso.png'
@@ -288,7 +290,16 @@ window.UI = (() => {
     if (prev) prev.remove();
 
     let kind, html;
-    if (data.source === 'store_products' && data.store) {
+    if (data.source === 'store_products' && data.store === NO_STORE_KEY) {
+      // "+ Boshqa" entries: user-submitted, but no specific store.
+      kind = 'general';
+      html = `
+        <span class="store-info-banner__icon">🛒</span>
+        <span class="store-info-banner__text">
+          <span data-i18n="bc.store.generalDb">Umumiy ma'lumotlar bazasi</span>
+          <span class="store-info-banner__sub" data-i18n="bc.store.storeUnknown">· Do'kon belgilanmagan</span>
+        </span>`;
+    } else if (data.source === 'store_products' && data.store) {
       kind = 'inStore';
       const file = EMBLEM_FILES[data.store];
       html = `
@@ -322,7 +333,9 @@ window.UI = (() => {
     const prev = document.getElementById('otherStoresStripe');
     if (prev) prev.remove();
 
-    const others = Array.isArray(data.otherStores) ? data.otherStores : [];
+    // "Boshqa" isn't a real store — leave it out of "also at other stores".
+    const others = (Array.isArray(data.otherStores) ? data.otherStores : [])
+      .filter(o => o && o.store !== NO_STORE_KEY);
     if (others.length === 0) return;
 
     const stripe = document.createElement('div');

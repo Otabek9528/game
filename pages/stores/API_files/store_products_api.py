@@ -47,7 +47,8 @@ DB_PATH = '/home/ubuntu/vegukin_api/data/products.sqlite'
 STORE_PHOTO_DIR = '/home/ubuntu/vegukin_api/data/store_products/photos'
 LOCAL_PHOTOS_DIR = '/home/ubuntu/vegukin_api/data'
 
-ALLOWED_STORES = {'GS25', 'CU', '7-Eleven', 'Emart24', 'No Brand', 'Daiso'}
+from store_config import ALLOWED_STORES as _STORE_LIST, NO_STORE_KEY
+ALLOWED_STORES = set(_STORE_LIST)  # includes the 'Boshqa' no-store bucket
 ALLOWED_CATEGORIES = {
     'Drinks', 'Snacks', 'Sweets', 'Ice Cream', 'Baked Goods',
     'Cup Noodles/Ramen', 'Lunchbox/Dosirak', 'Dairy', 'Canned Food',
@@ -190,6 +191,42 @@ def _photo_path_exists_in_db(conn, rel_path):
     return row is not None
 
 
+def _nostore_conflict(conn, barcode, exclude_public_id=None):
+    """
+    "Boshqa" means "not known at any specific store". A Boshqa entry is
+    refused when the barcode already exists at any store (including another
+    Boshqa row) or in the legacy main `products` table.
+    Returns None, or a dict: {'where': 'store'|'main', 'product': dict|None}.
+    """
+    sql = 'SELECT * FROM store_products WHERE barcode = ?'
+    params = [barcode]
+    if exclude_public_id:
+        sql += ' AND public_id != ?'
+        params.append(exclude_public_id)
+    sql += ' ORDER BY created_at DESC LIMIT 1'
+    row = conn.execute(sql, tuple(params)).fetchone()
+    if row:
+        return {'where': 'store', 'product': _row_to_dict(row)}
+    try:
+        main = conn.execute(
+            'SELECT 1 FROM products WHERE bar_code = ? LIMIT 1', (barcode,)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        main = None  # products table missing (e.g. test DB)
+    if main:
+        return {'where': 'main', 'product': None}
+    return None
+
+
+def _nostore_conflict_response(conflict):
+    return jsonify({
+        'error': 'This barcode is already in the database.',
+        'code': 'EXISTS_ELSEWHERE',
+        'where': conflict['where'],
+        'existing': conflict['product'],
+    }), 409
+
+
 def _row_to_dict(row):
     if not row:
         return None
@@ -326,6 +363,12 @@ def add_product():
             }), 400
 
         conn = get_db()
+
+        if store == NO_STORE_KEY:
+            conflict = _nostore_conflict(conn, barcode)
+            if conflict:
+                conn.close()
+                return _nostore_conflict_response(conflict)
 
         photo_path = ''
         photo_b64 = data.get('photo', '')
@@ -486,6 +529,12 @@ def edit_product(public_id):
                 'error': 'At least one flag must be selected',
                 'code': 'NO_FLAG'
             }), 400
+
+        if store == NO_STORE_KEY:
+            conflict = _nostore_conflict(conn, barcode, exclude_public_id=public_id)
+            if conflict:
+                conn.close()
+                return _nostore_conflict_response(conflict)
 
         new_photo_path = row['photo_path']
         photo_b64 = data.get('photo', '')

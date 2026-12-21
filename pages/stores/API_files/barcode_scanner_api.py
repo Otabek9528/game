@@ -410,6 +410,11 @@ def _save_dataurl_photo(data_url, barcode):
 @barcode_scanner_bp.route('/api/scanner/product/add', methods=['POST'])
 def add_product_public():
     """
+    DEPRECATED — the "+ Boshqa" button now posts to /api/store/product/add
+    with store='Boshqa' (see store_config.py). Kept only so stale cached
+    clients don't break; anything it writes is picked up by
+    migrate_nostore_to_store_products.py. Remove once nothing calls it.
+
     Public add endpoint for the no-store path. Auto-approves into `products`.
 
     Required JSON fields:

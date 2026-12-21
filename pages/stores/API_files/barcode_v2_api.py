@@ -23,11 +23,7 @@ import sqlite3
 
 DB_PATH = '/home/ubuntu/vegukin_api/data/products.sqlite'
 
-ALLOWED_STORES = ['No Brand', 'Emart24', '7-Eleven', 'GS25', 'CU', 'Daiso']
-
-# Virtual store: products added via the "+ Boshqa" (no-store) button.
-# They live in the main `products` table, not in store_products.
-NO_STORE_KEY = 'Boshqa'
+from store_config import ALLOWED_STORES  # includes the 'Boshqa' no-store bucket
 ALLOWED_CATEGORIES = {
     'Drinks', 'Snacks', 'Sweets', 'Ice Cream', 'Baked Goods',
     'Cup Noodles/Ramen', 'Lunchbox/Dosirak', 'Dairy', 'Canned Food',
@@ -210,109 +206,6 @@ def _other_stores_summary(row):
     }
 
 
-
-# ============================================
-# NO-STORE ("Boshqa") HELPERS
-# ============================================
-# A products row counts as a no-store submission when it was created by
-# POST /api/scanner/product/add. That endpoint always (a) writes a
-# 'public_add' audit row and (b) stores the photo under scanner/photos/.
-# Either signal is enough, so a failed audit insert or an admin image edit
-# alone won't drop a product from the list. Legacy curated rows have
-# neither and stay excluded.
-
-_NO_STORE_WHERE = (
-    "(img_link LIKE 'scanner/photos/%' "
-    "OR id IN (SELECT product_id FROM products_audit WHERE action = 'public_add'))"
-)
-
-
-def _parse_nostore_summary(summary):
-    """
-    Strict flag parser (same as barcode_scanner_api._parse_summary).
-    The looser _parse_legacy_summary marks 'meat' on canonical summaries
-    such as 'No Other meat ...\nSeafood in it', so it isn't used here.
-    """
-    if not summary:
-        return {'pork': False, 'alcohol': False, 'meat': False, 'seafood': False}
-    s = summary.replace('\r\n', '\n')
-    return {
-        'pork':    'Pork in it' in s,
-        'alcohol': 'Alcohol in it' in s,
-        'meat':    'Other meat (Beef or Chicken) in it' in s,
-        'seafood': 'Seafood in it' in s,
-    }
-
-
-def _nostore_row_to_product(row):
-    """Serialize a no-store products row into the unified store-product shape."""
-    flags = _parse_nostore_summary(row['summary'])
-    same_factory = str(row['Same_factory']) == '1'
-    try:
-        ambiguous = bool(row['ambiguous_ingredient'])
-    except (IndexError, KeyError):
-        ambiguous = False
-
-    if flags['pork'] or flags['alcohol'] or flags['meat'] or flags['seafood']:
-        verdict = 'nojoiz'
-    elif same_factory or ambiguous:
-        verdict = 'shubhali'
-    else:
-        verdict = 'joiz'
-
-    img = (row['img_link'] or '').replace('\\', '/')
-    try:
-        created_at = row['created_at']
-        updated_at = row['updated_at']
-    except (IndexError, KeyError):
-        created_at = updated_at = None
-
-    return {
-        'found': True,
-        'source': 'general',
-        'publicId': str(row['id']),
-        'barcode': row['bar_code'] or '',
-        'store': NO_STORE_KEY,
-        'category': row['content_desc3'] or None,
-        'image': _legacy_image_url(img),
-        'photo': '',
-        'pork':        flags['pork'],
-        'alcohol':     flags['alcohol'],
-        'meat':        flags['meat'],
-        'seafood':     flags['seafood'],
-        'sameFactory': same_factory,
-        'allHalal':    verdict == 'joiz',
-        'ambiguousIngredient': ambiguous,
-        'verdict':     verdict,
-        'name':        row['name_korean'] or '',
-        'nameEnglish': row['name_english'] or '',
-        'ingredients': row['ingredients'] or '',
-        'allergyInfo': row['allergy_info'] or '',
-        'summaryUzb':  row['summary_uzb'] or '',
-        'createdAt':   created_at,
-        'updatedAt':   updated_at,
-    }
-
-
-def _nostore_products(conn):
-    """All no-store products, newest first, already serialized.
-    Verdict is derived from summary text, so filtering happens in Python."""
-    rows = conn.execute(
-        f'SELECT * FROM products WHERE {_NO_STORE_WHERE} '
-        f'ORDER BY created_at DESC, id DESC'
-    ).fetchall()
-    return [_nostore_row_to_product(r) for r in rows]
-
-
-def _nostore_summary(conn):
-    """(count, last_updated) for the landing-page card."""
-    row = conn.execute(
-        f'SELECT COUNT(*) AS cnt, MAX(updated_at) AS last_updated '
-        f'FROM products WHERE {_NO_STORE_WHERE}'
-    ).fetchone()
-    return row['cnt'] or 0, row['last_updated']
-
-
 # ============================================
 # ENDPOINT: UNIFIED PRODUCT LOOKUP
 # ============================================
@@ -409,14 +302,12 @@ def list_stores():
             FROM store_products
             GROUP BY store
         ''').fetchall()
-
-        counts = {r['store']: (r['cnt'], r['last_updated']) for r in rows}
-        counts[NO_STORE_KEY] = _nostore_summary(conn)
         conn.close()
 
-        all_stores = ALLOWED_STORES + [NO_STORE_KEY]
+        counts = {r['store']: (r['cnt'], r['last_updated']) for r in rows}
+
         stores = []
-        for s in all_stores:
+        for s in ALLOWED_STORES:
             cnt, last = counts.get(s, (0, None))
             stores.append({
                 'store':       s,
@@ -425,7 +316,7 @@ def list_stores():
             })
 
         # Sort: count desc, stable by ALLOWED_STORES index for ties
-        order_index = {s: i for i, s in enumerate(all_stores)}
+        order_index = {s: i for i, s in enumerate(ALLOWED_STORES)}
         stores.sort(key=lambda x: (-x['count'], order_index[x['store']]))
 
         return jsonify({'stores': stores})
@@ -442,8 +333,6 @@ def list_stores():
 def store_metadata(store):
     """Counts for one store: total, per verdict, per category (per verdict)."""
     try:
-        if store == NO_STORE_KEY:
-            return _nostore_metadata()
         if store not in ALLOWED_STORES:
             return jsonify({'error': f'Invalid store: {store}'}), 400
 
@@ -514,7 +403,7 @@ def store_products(store):
     Pagination: ?offset= , ?limit= (max 50, default 20)
     """
     try:
-        if store not in ALLOWED_STORES and store != NO_STORE_KEY:
+        if store not in ALLOWED_STORES:
             return jsonify({'error': f'Invalid store: {store}'}), 400
 
         verdict  = (request.args.get('verdict') or '').strip().lower()
@@ -534,9 +423,6 @@ def store_products(store):
         except ValueError:
             limit = DEFAULT_PAGE_LIMIT
         limit = max(1, min(MAX_PAGE_LIMIT, limit))
-
-        if store == NO_STORE_KEY:
-            return _nostore_page(verdict, category, offset, limit)
 
         where_clauses = ['store = ?']
         params = [store]
@@ -594,66 +480,3 @@ def store_products(store):
 
     except Exception as e:
         return jsonify({'error': str(e)}), 500
-
-
-# ============================================
-# NO-STORE ("Boshqa") ENDPOINT BODIES
-# ============================================
-
-def _nostore_metadata():
-    """Same response shape as store_metadata(), built from the products table."""
-    conn = get_db()
-    try:
-        products = _nostore_products(conn)
-    finally:
-        conn.close()
-
-    by_verdict = {'joiz': 0, 'shubhali': 0, 'nojoiz': 0}
-    cat_map = {}
-    for p in products:
-        v = p['verdict']
-        by_verdict[v] += 1
-        cat = p['category']
-        if cat not in cat_map:
-            cat_map[cat] = {
-                'category': cat,
-                'count':    0,
-                'byVerdict': {'joiz': 0, 'shubhali': 0, 'nojoiz': 0},
-            }
-        cat_map[cat]['count'] += 1
-        cat_map[cat]['byVerdict'][v] += 1
-
-    return jsonify({
-        'store':      NO_STORE_KEY,
-        'total':      len(products),
-        'byVerdict':  by_verdict,
-        'byCategory': sorted(cat_map.values(), key=lambda x: -x['count']),
-    })
-
-
-def _nostore_page(verdict, category, offset, limit):
-    """Same response shape as store_products(), built from the products table."""
-    conn = get_db()
-    try:
-        products = _nostore_products(conn)
-    finally:
-        conn.close()
-
-    if verdict:
-        products = [p for p in products if p['verdict'] == verdict]
-    if category:
-        products = [p for p in products if p['category'] == category]
-
-    total = len(products)
-    page = products[offset:offset + limit]
-
-    return jsonify({
-        'store':    NO_STORE_KEY,
-        'verdict':  verdict or None,
-        'category': category or None,
-        'total':    total,
-        'offset':   offset,
-        'limit':    limit,
-        'hasMore':  (offset + len(page)) < total,
-        'products': page,
-    })

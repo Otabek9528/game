@@ -36,7 +36,8 @@ DB_PATH = '/home/ubuntu/vegukin_api/data/products.sqlite'
 # Korea time for daily bucketing
 KST = timezone(timedelta(hours=9))
 
-ALLOWED_STORES = {'GS25', 'CU', '7-Eleven', 'Emart24', 'No Brand', 'Daiso'}
+from store_config import ALLOWED_STORES as _STORE_LIST
+ALLOWED_STORES = set(_STORE_LIST)  # includes the 'Boshqa' no-store bucket
 ALLOWED_CATEGORIES = {
     'Drinks', 'Snacks', 'Sweets', 'Ice Cream', 'Baked Goods',
     'Cup Noodles/Ramen', 'Lunchbox/Dosirak', 'Dairy', 'Canned Food',
