@@ -64,11 +64,9 @@ from qdrant_client import QdrantClient
 
 #from subscription_manager import SubscriptionManager
 
-from barcode_scanner_api import barcode_scanner_bp, admin_main_products_bp
 from admin_parcels import admin_parcels_bp
 from job_group_bp import job_group_bp
 from store_products_api import store_products_bp
-from barcode_v2_api import barcode_v2_bp
 from hikorea_api import bp as hikorea_bp
 from admin_hikorea import bp as admin_hikorea_bp
 from car_api import bp as car_api_bp
@@ -111,12 +109,9 @@ limiter = Limiter(
     storage_uri="memory://"  # Use memory storage (simple for free tier)
 )
 
-app.register_blueprint(barcode_scanner_bp)
-app.register_blueprint(admin_main_products_bp)
 app.register_blueprint(admin_parcels_bp)
 app.register_blueprint(job_group_bp)
 app.register_blueprint(store_products_bp)
-app.register_blueprint(barcode_v2_bp)
 app.register_blueprint(hikorea_bp)
 app.register_blueprint(admin_hikorea_bp)
 app.register_blueprint(car_api_bp)

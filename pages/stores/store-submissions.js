@@ -87,24 +87,16 @@ window.StoreSubmissions = (() => {
     }
 
     try {
-      // Fetch BOTH sources in parallel — store_products and main products.
-      // Each Promise resolves to its `products` array (or empty on individual failure).
-      const [storeArr, mainArr] = await Promise.all([
-        fetch(`${API_BASE()}/api/store/mine?userId=${encodeURIComponent(uid)}`)
-          .then(r => r.ok ? r.json() : { products: [] })
-          .then(d => Array.isArray(d.products) ? d.products.map(p => ({ ...p, source: p.source || 'store' })) : [])
-          .catch(() => []),
-        fetch(`${API_BASE()}/api/scanner/mine?userId=${encodeURIComponent(uid)}`)
-          .then(r => r.ok ? r.json() : { products: [] })
-          .then(d => Array.isArray(d.products) ? d.products.map(p => ({ ...p, source: 'main' })) : [])
-          .catch(() => []),
-      ]);
-      // Merge and sort by createdAt desc; nulls last.
-      _submissions = [].concat(storeArr, mainArr).sort((a, b) => {
-        const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
-        const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
-        return tb - ta;
-      });
+      const resp = await fetch(`${API_BASE()}/api/store/mine?userId=${encodeURIComponent(uid)}`);
+      const d = resp.ok ? await resp.json() : { products: [] };
+      // Every entry (Boshqa included) lives in store_products now.
+      _submissions = (Array.isArray(d.products) ? d.products : [])
+        .map(p => ({ ...p, source: 'store' }))
+        .sort((a, b) => {
+          const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
+          const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
+          return tb - ta;
+        });
     } catch (e) {
       console.error('mine fetch failed:', e);
       _submissions = [];
@@ -177,7 +169,7 @@ window.StoreSubmissions = (() => {
         <div class="mine-card__img">${imgHtml}</div>
         <div class="mine-card__body">
           <div class="mine-card__top">
-            <span class="mine-card__store${p.source === 'main' ? ' mine-card__store--main' : ''}">${_esc(p.store)}</span>
+            <span class="mine-card__store">${_esc(p.store)}</span>
             <span class="mine-card__verdict mine-card__verdict--${v.cls}">${v.txt}</span>
           </div>
           <p class="mine-card__cat">${_esc(cat)}</p>
@@ -221,12 +213,6 @@ window.StoreSubmissions = (() => {
   // EDIT (request → delegate to M7 handler)
   // ============================================
   function _requestEdit(product) {
-    // Main-DB rows don't have an edit UI in the user app — only the admin
-    // panel can edit them. Toast and bail.
-    if (product && product.source === 'main') {
-      StoreUI.toast("Asosiy bazadagi yozuvlarni faqat admin tahrirlay oladi", 'info');
-      return;
-    }
     if (typeof _onEditRequest === 'function') {
       _onEditRequest(product);
     } else {
@@ -272,10 +258,7 @@ window.StoreSubmissions = (() => {
     if (el.confirm) el.confirm.disabled = true;
 
     try {
-      const isMain = _deleteTarget.source === 'main';
-      const url = isMain
-        ? `${API_BASE()}/api/scanner/product/${encodeURIComponent(pid)}?userId=${encodeURIComponent(uid)}`
-        : `${API_BASE()}/api/store/product/${encodeURIComponent(pid)}?userId=${encodeURIComponent(uid)}`;
+      const url = `${API_BASE()}/api/store/product/${encodeURIComponent(pid)}?userId=${encodeURIComponent(uid)}`;
       const resp = await fetch(url, { method: 'DELETE' });
       const data = await resp.json().catch(() => ({}));
 

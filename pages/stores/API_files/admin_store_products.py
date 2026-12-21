@@ -22,7 +22,7 @@ Endpoints:
     POST   /admin/store/api/bulk-category      → set one category on many rows
 
 Since the old `products` table was merged into store_products (store='Boshqa'),
-this is the ONLY product admin. /admin/products/* redirects here.
+this is the ONLY product admin.
 """
 
 import os

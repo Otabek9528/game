@@ -1,8 +1,15 @@
 """
-Store Products API — Flask Blueprint
-======================================
-Endpoints for the Store-Based Halal Product Collector.
-Trusted-user feature: submissions go directly into `store_products`.
+Store Products API — Flask Blueprint (all PUBLIC product endpoints)
+====================================================================
+One table, `store_products`, holds every product. Products not tied to a
+specific store use store='Boshqa'. (The old `products` table was migrated
+into it and is no longer read.)
+
+Two groups of endpoints, one blueprint:
+  Collector (pages/stores)   — /api/store/*   check, add, mine, edit, delete, photo
+  Barcode page (pages/barcode) — /api/v2/*    lookup, stores grid, store detail/list
+
+Admin endpoints live separately in admin_store_products.py (login required).
 
 Import into your main Flask app:
     from store_products_api import store_products_bp
@@ -199,8 +206,8 @@ def _nostore_conflict(conn, barcode, exclude_public_id=None):
     """
     "Boshqa" means "not known at any specific store". A Boshqa entry is
     refused when the barcode already exists at any store (including another
-    Boshqa row) or in the legacy main `products` table.
-    Returns None, or a dict: {'where': 'store'|'main', 'product': dict|None}.
+    Boshqa row).
+    Returns None, or a dict: {'where': 'store', 'product': dict}.
     """
     sql = 'SELECT * FROM store_products WHERE barcode = ?'
     params = [barcode]
@@ -211,14 +218,6 @@ def _nostore_conflict(conn, barcode, exclude_public_id=None):
     row = conn.execute(sql, tuple(params)).fetchone()
     if row:
         return {'where': 'store', 'product': _row_to_dict(row)}
-    try:
-        main = conn.execute(
-            'SELECT 1 FROM products WHERE bar_code = ? LIMIT 1', (barcode,)
-        ).fetchone()
-    except sqlite3.OperationalError:
-        main = None  # products table missing (e.g. test DB)
-    if main:
-        return {'where': 'main', 'product': None}
     return None
 
 
@@ -659,6 +658,318 @@ def serve_photo(filepath):
         directory = os.path.dirname(full_path)
         filename = os.path.basename(full_path)
         return send_from_directory(directory, filename)
+
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+# ============================================
+# BARCODE PAGE ENDPOINTS (/api/v2/*) — read-only, public
+# (formerly barcode_v2_api.py; same URLs and response shapes)
+# ============================================
+
+V2_MAX_PAGE_LIMIT = 50
+V2_DEFAULT_PAGE_LIMIT = 20
+# Store order for the stores grid ties (list, not the set above)
+_STORE_ORDER = list(_STORE_LIST)
+
+
+def _normalize_verdict(v):
+    """Map any legacy verdict to the canonical vocabulary."""
+    if not v:
+        return None
+    v = v.lower()
+    if v in ('halol', 'halal', 'joiz'):
+        return 'joiz'
+    if v in ('harom', 'haram', 'nojoiz'):
+        return 'nojoiz'
+    if v == 'shubhali':
+        return 'shubhali'
+    return None
+
+
+
+def _v2_image_url(photo_path):
+    return f'/api/store/photo/{photo_path}' if photo_path else ''
+
+
+def _v2_product(row):
+    """store_products row → the barcode page's product shape."""
+    return {
+        'found': True,
+        'source': 'store_products',
+        'publicId': row['public_id'],
+        'barcode': row['barcode'],
+        'store': row['store'],
+        'category': row['category'],
+        'image': _v2_image_url(row['photo_path']),
+        'photo': row['photo_path'] or '',
+        'pork':        bool(row['pork']),
+        'alcohol':     bool(row['alcohol']),
+        'meat':        bool(row['meat']),
+        'seafood':     bool(row['seafood']),
+        'sameFactory': bool(row['same_factory']),
+        'allHalal':    bool(_col(row, 'all_halal')),
+        'ambiguousIngredient': bool(_col(row, 'ambiguous_ingredient')),
+        'verdict':     _normalize_verdict(row['verdict']),
+        'name':        _col(row, 'name_korean'),
+        'nameEnglish': _col(row, 'name_english'),
+        'ingredients': _col(row, 'ingredients'),
+        'allergyInfo': _col(row, 'allergy_info'),
+        'summaryUzb':  '',
+        'createdAt':   row['created_at'],
+        'updatedAt':   row['updated_at'],
+    }
+
+
+def _other_stores_summary(row):
+    """Compact entry for the otherStores array."""
+    return {
+        'publicId': row['public_id'],
+        'store':    row['store'],
+        'category': row['category'],
+        'verdict':  _normalize_verdict(row['verdict']),
+        'image':    _v2_image_url(row['photo_path']),
+    }
+
+
+# ============================================
+# ENDPOINT: UNIFIED PRODUCT LOOKUP
+# ============================================
+
+@store_products_bp.route('/api/v2/product/<barcode>', methods=['GET'])
+def v2_get_product(barcode):
+    """
+    Unified barcode lookup.
+    Looks in store_products only.
+    Optional ?store=<X> scopes the exact-match behavior.
+    """
+    try:
+        barcode = (barcode or '').strip()
+        if not barcode:
+            return jsonify({'error': 'barcode is required'}), 400
+
+        store_param = (request.args.get('store') or '').strip()
+        if store_param and store_param not in ALLOWED_STORES:
+            return jsonify({'error': f'Invalid store: {store_param}'}), 400
+
+        conn = get_db()
+
+        # --- 1. Try store_products ---
+        sp_rows = conn.execute(
+            'SELECT * FROM store_products WHERE barcode = ? ORDER BY created_at DESC',
+            (barcode,)
+        ).fetchall()
+
+        if sp_rows:
+            main_row = None
+            other_rows = []
+            exact_store_match = False
+
+            if store_param:
+                for r in sp_rows:
+                    if r['store'] == store_param:
+                        main_row = r
+                        exact_store_match = True
+                    else:
+                        other_rows.append(r)
+                if main_row is None:
+                    # No exact match; promote first other row as the main one
+                    main_row = sp_rows[0]
+                    other_rows = list(sp_rows[1:])
+            else:
+                main_row = sp_rows[0]
+                other_rows = list(sp_rows[1:])
+
+            product = _v2_product(main_row)
+            product['exactStoreMatch'] = exact_store_match if store_param else None
+            product['otherStores'] = [_other_stores_summary(r) for r in other_rows]
+
+            conn.close()
+            return jsonify(product)
+
+        conn.close()
+
+        # --- 2. Not found ---
+        return jsonify({'found': False, 'barcode': barcode})
+
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+# ============================================
+# ENDPOINT: ALL STORES (landing page)
+# ============================================
+
+@store_products_bp.route('/api/v2/stores', methods=['GET'])
+def v2_list_stores():
+    """All stores + product count, sorted count DESC, zero-count stores last."""
+    try:
+        conn = get_db()
+        rows = conn.execute('''
+            SELECT store, COUNT(*) AS cnt, MAX(updated_at) AS last_updated
+            FROM store_products
+            GROUP BY store
+        ''').fetchall()
+        conn.close()
+
+        counts = {r['store']: (r['cnt'], r['last_updated']) for r in rows}
+
+        stores = []
+        for s in _STORE_ORDER:
+            cnt, last = counts.get(s, (0, None))
+            stores.append({
+                'store':       s,
+                'count':       cnt,
+                'lastUpdated': last,
+            })
+
+        # Sort: count desc, stable by ALLOWED_STORES index for ties
+        order_index = {s: i for i, s in enumerate(_STORE_ORDER)}
+        stores.sort(key=lambda x: (-x['count'], order_index[x['store']]))
+
+        return jsonify({'stores': stores})
+
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+# ============================================
+# ENDPOINT: SINGLE STORE METADATA (detail page header + chips)
+# ============================================
+
+@store_products_bp.route('/api/v2/store/<store>', methods=['GET'])
+def v2_store_metadata(store):
+    """Counts for one store: total, per verdict, per category (per verdict)."""
+    try:
+        if store not in ALLOWED_STORES:
+            return jsonify({'error': f'Invalid store: {store}'}), 400
+
+        conn = get_db()
+
+        total = conn.execute(
+            'SELECT COUNT(*) FROM store_products WHERE store = ?', (store,)
+        ).fetchone()[0]
+
+        by_verdict_rows = conn.execute('''
+            SELECT verdict, COUNT(*) AS cnt
+            FROM store_products
+            WHERE store = ?
+            GROUP BY verdict
+        ''', (store,)).fetchall()
+
+        by_verdict = {'joiz': 0, 'shubhali': 0, 'nojoiz': 0}
+        for r in by_verdict_rows:
+            v = _normalize_verdict(r['verdict'])
+            if v:
+                by_verdict[v] = r['cnt']
+
+        cat_rows = conn.execute('''
+            SELECT category, verdict, COUNT(*) AS cnt
+            FROM store_products
+            WHERE store = ?
+            GROUP BY category, verdict
+        ''', (store,)).fetchall()
+
+        conn.close()
+
+        cat_map = {}
+        for r in cat_rows:
+            cat = r['category']
+            v = _normalize_verdict(r['verdict'])
+            if cat not in cat_map:
+                cat_map[cat] = {
+                    'category': cat,
+                    'count':    0,
+                    'byVerdict': {'joiz': 0, 'shubhali': 0, 'nojoiz': 0},
+                }
+            cat_map[cat]['count'] += r['cnt']
+            if v:
+                cat_map[cat]['byVerdict'][v] += r['cnt']
+
+        by_category = sorted(cat_map.values(), key=lambda x: -x['count'])
+
+        return jsonify({
+            'store':      store,
+            'total':      total,
+            'byVerdict':  by_verdict,
+            'byCategory': by_category,
+        })
+
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+# ============================================
+# ENDPOINT: PAGINATED PRODUCTS FOR A STORE
+# ============================================
+
+@store_products_bp.route('/api/v2/store/<store>/products', methods=['GET'])
+def v2_store_products(store):
+    """
+    Paginated products for a store.
+    Filters: ?verdict=joiz|shubhali|nojoiz , ?category=<name>
+    Pagination: ?offset= , ?limit= (max 50, default 20)
+    """
+    try:
+        if store not in ALLOWED_STORES:
+            return jsonify({'error': f'Invalid store: {store}'}), 400
+
+        verdict  = (request.args.get('verdict') or '').strip().lower()
+        category = (request.args.get('category') or '').strip()
+
+        if verdict and verdict not in ('joiz', 'shubhali', 'nojoiz'):
+            return jsonify({'error': f'Invalid verdict: {verdict}'}), 400
+        if category and category not in ALLOWED_CATEGORIES:
+            return jsonify({'error': f'Invalid category: {category}'}), 400
+
+        try:
+            offset = max(0, int(request.args.get('offset', 0)))
+        except ValueError:
+            offset = 0
+        try:
+            limit = int(request.args.get('limit', V2_DEFAULT_PAGE_LIMIT))
+        except ValueError:
+            limit = V2_DEFAULT_PAGE_LIMIT
+        limit = max(1, min(V2_MAX_PAGE_LIMIT, limit))
+
+        where_clauses = ['store = ?']
+        params = [store]
+        if verdict:
+            where_clauses.append('verdict = ?')
+            params.append(verdict)
+        if category:
+            where_clauses.append('category = ?')
+            params.append(category)
+        where_sql = ' AND '.join(where_clauses)
+
+        conn = get_db()
+
+        total = conn.execute(
+            f'SELECT COUNT(*) FROM store_products WHERE {where_sql}',
+            tuple(params)
+        ).fetchone()[0]
+
+        rows = conn.execute(
+            f'SELECT * FROM store_products WHERE {where_sql} '
+            f'ORDER BY created_at DESC LIMIT ? OFFSET ?',
+            tuple(params) + (limit, offset)
+        ).fetchall()
+
+        conn.close()
+
+        products = [_v2_product(r) for r in rows]
+
+        return jsonify({
+            'store':    store,
+            'verdict':  verdict or None,
+            'category': category or None,
+            'total':    total,
+            'offset':   offset,
+            'limit':    limit,
+            'hasMore':  (offset + len(products)) < total,
+            'products': products,
+        })
 
     except Exception as e:
         return jsonify({'error': str(e)}), 500

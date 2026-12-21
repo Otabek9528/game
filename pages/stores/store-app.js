@@ -167,17 +167,6 @@
         return;
       }
 
-      // 2b) Boshqa: also check the legacy main DB before opening the form.
-      if (selectedStore === NO_STORE_KEY) {
-        const legacy = await _findInMainDb(barcode);
-        if (legacy) {
-          _stopScanner();
-          StoreUI.renderAlreadyAdded(legacy, ALREADY_IN_DB_TITLE);
-          StoreUI.showState('stateAlreadyAdded');
-          return;
-        }
-      }
-
       // 2) Barcode exists at other stores → cross-store prompt
       if (data.other_stores && data.other_stores.length > 0) {
         _stopScanner();
@@ -198,32 +187,6 @@
     } catch (e) {
       console.error('check failed:', e);
       StoreUI.showError("Ulanish xatoligi", "Serverga ulanib bo'lmadi. Qaytadan urinib ko'ring.");
-    }
-  }
-
-  // Legacy main-DB lookup (products table). Returns a product reshaped to the
-  // store-card schema, or null when not found / on network error (the /add
-  // endpoint re-checks server-side anyway).
-  async function _findInMainDb(barcode) {
-    try {
-      const r = await fetch(`${API_BASE}/api/scanner/product/${encodeURIComponent(barcode)}`);
-      const d = await r.json();
-      if (!d || !d.found) return null;
-      // Main vocab (halol/harom/shubhali) → store vocab (joiz/nojoiz/shubhali).
-      const vmap = { halol: 'joiz', harom: 'nojoiz', shubhali: 'shubhali' };
-      return {
-        barcode:  d.barcode,
-        store:    "🌐 Asosiy baza",
-        category: d.category || '',
-        verdict:  vmap[d.verdict] || 'joiz',
-        image:    d.image || '',
-        pork: d.pork, alcohol: d.alcohol, meat: d.meat, seafood: d.seafood,
-        sameFactory: d.sameFactory,
-        ambiguousIngredient: d.ambiguousIngredient,
-      };
-    } catch (e) {
-      console.warn('main-DB check failed, continuing:', e);
-      return null;
     }
   }
 
@@ -312,10 +275,9 @@
       }
 
       // Boshqa duplicate (409 EXISTS_ELSEWHERE): barcode is already at some
-      // store or in the legacy main DB → show the existing entry.
+      // store → show the existing entry.
       if (status === 409 && data.code === 'EXISTS_ELSEWHERE') {
-        const existing = data.existing ||
-          (data.where === 'main' ? await _findInMainDb(payload.barcode) : null);
+        const existing = data.existing;
         if (existing) {
           StoreUI.renderAlreadyAdded(existing, ALREADY_IN_DB_TITLE);
           StoreUI.showState('stateAlreadyAdded');
