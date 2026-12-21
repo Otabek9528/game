@@ -47,7 +47,7 @@ DB_PATH = '/home/ubuntu/vegukin_api/data/products.sqlite'
 STORE_PHOTO_DIR = '/home/ubuntu/vegukin_api/data/store_products/photos'
 LOCAL_PHOTOS_DIR = '/home/ubuntu/vegukin_api/data'
 
-ALLOWED_STORES = {'GS25', 'CU', '7-Eleven', 'Emart24', 'No Brand'}
+ALLOWED_STORES = {'GS25', 'CU', '7-Eleven', 'Emart24', 'No Brand', 'Daiso'}
 ALLOWED_CATEGORIES = {
     'Drinks', 'Snacks', 'Sweets', 'Ice Cream', 'Baked Goods',
     'Cup Noodles/Ramen', 'Lunchbox/Dosirak', 'Dairy', 'Canned Food',
@@ -87,6 +87,7 @@ def _ensure_tables(conn):
             seafood       INTEGER DEFAULT 0,
             same_factory  INTEGER DEFAULT 0,
             all_halal     INTEGER DEFAULT 0,
+            ambiguous_ingredient INTEGER DEFAULT 0,
             verdict       TEXT,
             user_id       TEXT,
             created_at    TEXT,
@@ -115,25 +116,27 @@ def _ensure_tables(conn):
         cols = [r[1] for r in conn.execute('PRAGMA table_info(store_products)').fetchall()]
         if 'all_halal' not in cols:
             conn.execute('ALTER TABLE store_products ADD COLUMN all_halal INTEGER DEFAULT 0')
+        if 'ambiguous_ingredient' not in cols:
+            conn.execute('ALTER TABLE store_products ADD COLUMN ambiguous_ingredient INTEGER DEFAULT 0')
     except Exception:
         pass
     conn.commit()
 
 
-def _determine_verdict(pork, alcohol, meat, seafood, same_factory, all_halal):
+def _determine_verdict(pork, alcohol, meat, seafood, same_factory, all_halal, ambiguous_ingredient):
     """
     Precedence:
-      pork|alcohol|meat|seafood → 'harom'
-      only same_factory         → 'shubhali'
-      all_halal (nothing else)  → 'halol'
-      nothing selected          → None  (caller must reject)
+      pork|alcohol|meat|seafood            → 'nojoiz'
+      same_factory or ambiguous_ingredient → 'shubhali'
+      all_halal (nothing else)             → 'joiz'
+      nothing selected                     → None  (caller must reject)
     """
     if pork or alcohol or meat or seafood:
-        return 'harom'
-    if same_factory:
+        return 'nojoiz'
+    if same_factory or ambiguous_ingredient:
         return 'shubhali'
     if all_halal:
-        return 'halol'
+        return 'joiz'
     return None
 
 
@@ -197,6 +200,10 @@ def _row_to_dict(row):
         all_halal = bool(row['all_halal'])
     except (IndexError, KeyError):
         all_halal = False
+    try:
+        ambiguous_ingredient = bool(row['ambiguous_ingredient'])
+    except (IndexError, KeyError):
+        ambiguous_ingredient = False
     return {
         'id': row['id'],
         'publicId': row['public_id'],
@@ -211,6 +218,7 @@ def _row_to_dict(row):
         'seafood': bool(row['seafood']),
         'sameFactory': bool(row['same_factory']),
         'allHalal': all_halal,
+        'ambiguousIngredient': ambiguous_ingredient,
         'verdict': row['verdict'],
         'userId': row['user_id'] or '',
         'createdAt': row['created_at'],
@@ -304,11 +312,12 @@ def add_product():
         seafood = 1 if data.get('seafood') else 0
         same_factory = 1 if data.get('sameFactory') else 0
         all_halal = 1 if data.get('allHalal') else 0
+        ambiguous_ingredient = 1 if data.get('ambiguousIngredient') else 0
         user_id = str(data.get('userId') or '')
 
         verdict = _determine_verdict(
             bool(pork), bool(alcohol), bool(meat), bool(seafood),
-            bool(same_factory), bool(all_halal)
+            bool(same_factory), bool(all_halal), bool(ambiguous_ingredient)
         )
         if verdict is None:
             return jsonify({
@@ -341,12 +350,12 @@ def add_product():
                 INSERT INTO store_products
                 (public_id, barcode, store, category, photo_path,
                  pork, alcohol, meat, seafood, same_factory, all_halal,
-                 verdict, user_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ambiguous_ingredient, verdict, user_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (
                 public_id, barcode, store, category, photo_path,
                 pork, alcohol, meat, seafood, same_factory, all_halal,
-                verdict, user_id, now, now
+                ambiguous_ingredient, verdict, user_id, now, now
             ))
             new_id = cur.lastrowid
             _audit(conn, 'add', new_id, public_id, user_id)
@@ -465,10 +474,11 @@ def edit_product(public_id):
         seafood = 1 if data.get('seafood') else 0
         same_factory = 1 if data.get('sameFactory') else 0
         all_halal = 1 if data.get('allHalal') else 0
+        ambiguous_ingredient = 1 if data.get('ambiguousIngredient') else 0
 
         verdict = _determine_verdict(
             bool(pork), bool(alcohol), bool(meat), bool(seafood),
-            bool(same_factory), bool(all_halal)
+            bool(same_factory), bool(all_halal), bool(ambiguous_ingredient)
         )
         if verdict is None:
             conn.close()
@@ -491,11 +501,12 @@ def edit_product(public_id):
                 UPDATE store_products
                 SET barcode = ?, store = ?, category = ?, photo_path = ?,
                     pork = ?, alcohol = ?, meat = ?, seafood = ?,
-                    same_factory = ?, all_halal = ?, verdict = ?, updated_at = ?
+                    same_factory = ?, all_halal = ?, ambiguous_ingredient = ?,
+                    verdict = ?, updated_at = ?
                 WHERE public_id = ?
             ''', (barcode, store, category, new_photo_path,
                   pork, alcohol, meat, seafood, same_factory, all_halal,
-                  verdict, now, public_id))
+                  ambiguous_ingredient, verdict, now, public_id))
             _audit(conn, 'edit', row['id'], public_id, caller_user_id)
             conn.commit()
         except sqlite3.IntegrityError:
