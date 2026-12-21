@@ -4,10 +4,10 @@ One-time migration: move "+ Boshqa" (no-store) products from the main
 `products` table into `store_products` with store = 'Boshqa'.
 
 Which `products` rows count as no-store submissions?
-  Rows created by POST /api/scanner/product/add. That endpoint always
-  (a) writes a 'public_add' row to products_audit and (b) saves the photo
-  under scanner/photos/. Either signal is enough. Legacy curated rows have
-  neither and are never touched.
+  Rows created by POST /api/scanner/product/add, identified by their
+  'public_add' row in products_audit. The scanner/photos/ image path is NOT
+  used as a signal: ~370 older curated rows (no category, no user_id) also
+  keep their photos there and must not be touched.
 
 For each candidate row:
   - flags/verdict are recomputed from the summary text (strict parser)
@@ -44,8 +44,7 @@ from store_config import NO_STORE_KEY
 
 CANDIDATE_SQL = (
     "SELECT * FROM products WHERE "
-    "(img_link LIKE 'scanner/photos/%' "
-    " OR id IN (SELECT product_id FROM products_audit WHERE action = 'public_add'))"
+    "id IN (SELECT product_id FROM products_audit WHERE action = 'public_add')"
     " ORDER BY id"
 )
 
