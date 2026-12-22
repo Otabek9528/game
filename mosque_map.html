@@ -706,8 +706,11 @@ svg.leaflet-image-layer.leaflet-interactive path {
   .pin.osm { background: #fff; color: #374151; border: 2.5px solid var(--osm); }
   .pin.sel { transform: scale(1.3); box-shadow: 0 0 0 4px rgba(21,128,61,.3), 0 2px 8px rgba(0,0,0,.4); }
   .pin.osm.sel { box-shadow: 0 0 0 4px rgba(107,114,128,.3), 0 2px 8px rgba(0,0,0,.4); }
+  /* you: solid = the location you sent, pulsing = live, grey = live signal lost */
   .me { width: 18px; height: 18px; border-radius: 50%; background: var(--me); border: 3px solid #fff;
-    box-shadow: 0 0 0 0 rgba(37,99,235,.5); animation: pulse 2s infinite; }
+    box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+  .me.live { animation: pulse 2s infinite; }
+  .me.stale { background: #94a3b8; }
   @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(37,99,235,.45); } 70% { box-shadow: 0 0 0 14px rgba(37,99,235,0); }
     100% { box-shadow: 0 0 0 0 rgba(37,99,235,0); } }
   .centre { width: 14px; height: 14px; background: #111827; border: 3px solid #fff; transform: rotate(45deg);
@@ -718,6 +721,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
     overflow-x: auto; scroll-snap-type: x mandatory; padding: 10px 24px calc(12px + env(safe-area-inset-bottom));
     scrollbar-width: none; }
   .cards::-webkit-scrollbar { display: none; }
+  body.list { --card-h: 132px; }       /* a district's mosques: no distance line on the cards */
   .card { flex: 0 0 calc(100% - 48px); max-width: 420px; scroll-snap-align: center; background: var(--bg);
     color: var(--text); border-radius: 16px; padding: 12px 14px; box-shadow: 0 4px 18px rgba(0,0,0,.18);
     border: 2px solid transparent; display: flex; flex-direction: column; gap: 6px; min-height: var(--card-h); }
@@ -743,6 +747,20 @@ svg.leaflet-image-layer.leaflet-interactive path {
     text-align: center; color: var(--hint); z-index: 2000; background: var(--secondary-bg); }
   .msg[hidden] { display: none; }
   .leaflet-control-attribution { font-size: 10px; }
+  /* "show me" button, bottom right above the cards (its height is set from the script) */
+  .fab { position: fixed; right: 12px; bottom: 210px; z-index: 1000; }
+  .fab.follow { color: var(--me); }
+  body.dark .fab.follow { color: #60a5fa; }
+  .fab.busy svg { animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: .3; } }
+  .toast { position: fixed; left: 12px; right: 12px; top: calc(80px + env(safe-area-inset-top)); z-index: 1500;
+    margin: 0 auto; max-width: 420px; background: rgba(17,24,39,.93); color: #fff; border-radius: 12px;
+    padding: 10px 12px; display: flex; gap: 10px; align-items: center; font-size: 14px;
+    box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+  .toast[hidden], .toast button[hidden] { display: none; }
+  .toast span { flex: 1; }
+  .toast button { flex: none; border: 0; background: transparent; color: #93c5fd; font: inherit; font-weight: 650;
+    padding: 6px 4px; cursor: pointer; }
   body.dark .leaflet-container .leaflet-control-attribution { background: rgba(17,24,39,.75); color: #d1d5db; }
   body.dark .leaflet-control-attribution a { color: #93c5fd; }
 </style>
@@ -753,6 +771,11 @@ svg.leaflet-image-layer.leaflet-interactive path {
   <div class="tools"><button class="round" id="theme" aria-label="Switch to dark map"></button>
     <button class="round" id="fit" aria-label="Show all mosques">⤢</button></div></div>
 <div class="cards" id="cards" role="list"></div>
+<button class="round fab" id="locate" aria-label="Show my location" aria-pressed="false"><svg viewBox="0 0 24 24"
+  width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle
+  cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/><path
+  d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+<div class="toast" id="toast" role="status" hidden><span></span><button type="button" hidden></button></div>
 <div class="msg" id="msg" hidden></div>
 <script>/* @preserve
  * Leaflet 1.9.4, a JS library for interactive maps. https://leafletjs.com
@@ -828,6 +851,15 @@ svg.leaflet-image-layer.leaflet-interactive path {
     data = JSON.parse(new TextDecoder('utf-8').decode(bytes));
   } catch (e) { data = null; }
   function num(x) { return typeof x === 'number' && isFinite(x); }
+  // format 2 (all mosques of a district): positions in 1/100000 degree from the corner b, "~" = " jome masjidi"
+  if (data && data.v === 2 && Array.isArray(data.b) && num(data.b[0]) && num(data.b[1]) && Array.isArray(data.m)) {
+    data.m = data.m.map(function (r) {
+      return Array.isArray(r) && num(r[0]) && num(r[1])
+        ? [data.b[0] + r[0] / 1e5, data.b[1] + r[1] / 1e5, null, String(r[2] || 'Mosque').replace(/~/g, ' jome masjidi'), '', r[3] | 0]
+        : null;
+    });
+  }
+  if (data && data.t) document.body.classList.add('list');
   var mosques = data && Array.isArray(data.m) ? data.m.filter(function (r) {
     return Array.isArray(r) && num(r[0]) && num(r[1]) && Math.abs(r[0]) <= 90 && Math.abs(r[1]) <= 180;
   }).map(function (r) {
@@ -879,26 +911,23 @@ svg.leaflet-image-layer.leaflet-interactive path {
     mk.on('click', function () { select(i, 'map'); });
     return mk;
   });
-  if (o && o.kind !== 'mosque') {
-    var oi = L.divIcon({ className: '', iconSize: o.kind === 'me' ? [18, 18] : [14, 14],
-      iconAnchor: o.kind === 'me' ? [9, 9] : [7, 7], html: '<div class="' + (o.kind === 'me' ? 'me' : 'centre') + '"></div>' });
+  if (o && o.kind === 'place') {
     // no text label here: it would cover the nearest pins; the top chip already names the place
-    L.marker([o.lat, o.lng], { icon: oi, interactive: false, zIndexOffset: -1000, alt: o.kind === 'me' ? 'You' : o.label }).addTo(map);
+    L.marker([o.lat, o.lng], { icon: L.divIcon({ className: '', iconSize: [14, 14], iconAnchor: [7, 7],
+      html: '<div class="centre"></div>' }), interactive: false, zIndexOffset: -1000, alt: o.label }).addTo(map);
   }
+  // the blue dot: starts where you sent your location, then follows the live position
+  function youMarker(ll) { return L.marker(ll, { icon: L.divIcon({ className: '', iconSize: [18, 18], iconAnchor: [9, 9],
+    html: '<div class="me"></div>' }), interactive: false, keyboard: false, zIndexOffset: -1000, alt: 'You' }).addTo(map); }
+  var you = o && o.kind === 'me' ? youMarker([o.lat, o.lng]) : null;
 
   // ---- cards ----
-  var cards = document.getElementById('cards');
+  var cards = document.getElementById('cards'), metaEls = [], linkEls = [];
   mosques.forEach(function (m, i) {
     var c = el('div', 'card' + (isOsm(m) ? ' osm' : '')); c.setAttribute('role', 'listitem');
     var head = el('div', 'head'); head.appendChild(el('div', 'num', String(i + 1)));
     head.appendChild(el('div', 'name', m.name)); c.appendChild(head);
-    var meta = el('div', 'meta');
-    if (m.dist !== null && !(o && o.kind === 'mosque' && i === 0)) {
-      meta.appendChild(el('b', '', distText(m.dist)));
-      var w = fromMe ? walkText(m.dist) : ''; if (w) meta.appendChild(document.createTextNode(' · ' + w)); }
-    else if (o && o.kind === 'mosque' && i === 0) meta.appendChild(el('b', '', 'The mosque you searched for'));
-    if (m.district) meta.appendChild(document.createTextNode((m.dist !== null ? ' · ' : '') + m.district));
-    c.appendChild(meta);
+    metaEls[i] = c.appendChild(el('div', 'meta')); linkEls[i] = [];
     var tags = el('div', 'tags');
     if (m.bomdod) tags.appendChild(el('span', 'tag', 'Bomdod ' + m.bomdod));
     if (m.xufton) tags.appendChild(el('span', 'tag', 'Xufton ' + m.xufton));
@@ -909,7 +938,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
     var actions = el('div', 'actions');
     ['google', 'yandex'].sort(function (a, b) { return (b === pref) - (a === pref); }).forEach(function (app, k) {
       var b = el('a', 'btn ' + (k === 0 ? 'primary' : 'secondary'), app === 'google' ? 'Google Maps' : 'Yandex Maps');
-      b.href = navUrl(app, m); b.setAttribute('role', 'button');
+      b.setAttribute('role', 'button'); linkEls[i].push([b, app]);
       b.setAttribute('aria-label', 'Route to ' + m.name + ' in ' + (app === 'google' ? 'Google Maps' : 'Yandex Maps'));
       b.addEventListener('click', function (e) {
         e.preventDefault(); try { localStorage.setItem(NAV_KEY, app); } catch (err) {}
@@ -920,10 +949,28 @@ svg.leaflet-image-layer.leaflet-interactive path {
     c.appendChild(actions);
     c.addEventListener('click', function (e) { if (!e.target.closest('.btn')) select(i, 'card-tap'); });
     cards.appendChild(c);
+    fillMeta(i);
   });
+  // distance line and route links of card i (run again when the live position changes the distance)
+  function fillMeta(i) {
+    var m = mosques[i], meta = metaEls[i], searched = o && o.kind === 'mosque' && i === 0;
+    meta.textContent = '';
+    if (searched) meta.appendChild(el('b', '', 'The mosque you searched for'));
+    else if (m.dist !== null) {
+      meta.appendChild(el('b', '', distText(m.dist)));
+      var w = fromMe ? walkText(m.dist) : ''; if (w) meta.appendChild(document.createTextNode(' · ' + w)); }
+    if (m.district) meta.appendChild(document.createTextNode((searched || m.dist !== null ? ' · ' : '') + m.district));
+    linkEls[i].forEach(function (x) { x[0].href = navUrl(x[1], m); });
+  }
 
   var current = -1, cardEls = cards.children;
   function cardsHeight() { return cards.getBoundingClientRect().height; }
+  function bottomPad() { return cardsHeight() + 64; }      // the cards plus the locate button above them
+  // put a point in the middle of the clear part of the map (below the top bar, above the cards)
+  function centreOn(ll, z) {
+    var size = map.getSize(), top = 96, bottom = size.y - bottomPad();
+    map.setView(map.unproject(map.project(ll, z).add([0, size.y / 2 - (top + bottom) / 2]), z), z, { animate: true });
+  }
   function select(i, from) {
     if (i === current && from !== 'init') return;
     if (current >= 0) { markers[current].getElement().firstChild.classList.remove('sel');
@@ -936,7 +983,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
       cardEls[i].scrollIntoView({ behavior: from === 'init' ? 'auto' : 'smooth', inline: 'center', block: 'nearest' });
       setTimeout(function () { programmatic = false; }, 450);
     }
-    if (from !== 'init') { reveal(i); haptic(); }
+    if (from !== 'init') { stopFollowing(); reveal(i); haptic(); }    // looking at a mosque: stop following you
   }
   // Bring the chosen pin into the clear part of the map (above the cards). If other pins sit on top of it,
   // zoom in just enough to pull them apart, so the next tap lands on the pin you meant.
@@ -945,13 +992,8 @@ svg.leaflet-image-layer.leaflet-interactive path {
     var ll = markers[i].getLatLng(), z = map.getZoom(), p = map.project(ll, z), closest = Infinity;
     markers.forEach(function (mk, k) { if (k !== i) closest = Math.min(closest, p.distanceTo(map.project(mk.getLatLng(), z))); });
     var nz = closest < PIN ? Math.min(17, Math.ceil(z + Math.log(PIN / Math.max(closest, 1)) / Math.LN2)) : z;
-    if (nz > z) {
-      var size = map.getSize(), top = 96, bottom = size.y - cardsHeight() - 30;
-      var c = map.project(ll, nz).add([0, size.y / 2 - (top + bottom) / 2]);   // pin in the middle of the clear area
-      map.setView(map.unproject(c, nz), nz, { animate: true });
-    } else {
-      map.panInside(ll, { paddingTopLeft: [40, 96], paddingBottomRight: [40, cardsHeight() + 30] });
-    }
+    if (nz > z) centreOn(ll, nz);
+    else map.panInside(ll, { paddingTopLeft: [40, 96], paddingBottomRight: [40, bottomPad()] });
   }
   // swiping the cards selects the one in the middle
   var programmatic = false, t = null;
@@ -970,22 +1012,152 @@ svg.leaflet-image-layer.leaflet-interactive path {
 
   function fitAll(animate) {
     var pts = mosques.map(function (m) { return [m.lat, m.lng]; });
-    if (o && !far) pts.push([o.lat, o.lng]);     // a far-away user would shrink the mosques to one dot
-    map.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [30, 96], paddingBottomRight: [30, cardsHeight() + 30],
+    var start = fromMe && live ? live : o;
+    if (start && !far) pts.push([start.lat, start.lng]);     // a far-away user would shrink the mosques to one dot
+    map.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [30, 96], paddingBottomRight: [30, bottomPad()],
                                          maxZoom: 16, animate: !!animate });
   }
-  document.getElementById('fit').addEventListener('click', function () { fitAll(true); haptic(); });
+  document.getElementById('fit').addEventListener('click', function () { stopFollowing(); fitAll(true); haptic(); });
+
+  // ---- live location: the blue dot moves with you ----
+  // Uses Telegram's own location permission (Telegram 8.0+), else the browser's. The position stays on the
+  // phone: this page sends it nowhere. Numbers 1-10 stay as the bot sent them (they match the chat);
+  // when the list was made from your location, the distances and walk times update as you move.
+  var live = null, liveState = 'off', tracking = false, following = false, userAsked = false, wantZoom = false;
+  var stopTracker = function () {}, locBtn = document.getElementById('locate'), toastEl = document.getElementById('toast');
+  function meters(a, b) {
+    var r = Math.PI / 180, dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+    var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  var accCircle = null;
+  function onPosition(lat, lng, acc) {
+    if (!num(lat) || !num(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+    live = { lat: lat, lng: lng, acc: num(acc) ? acc : null, t: Date.now() };
+    var ll = L.latLng(lat, lng);
+    if (you) you.setLatLng(ll); else you = youMarker(ll);
+    if (live.acc && live.acc > 15 && live.acc < 5000) {        // light circle = how sure the phone is
+      if (accCircle) accCircle.setLatLng(ll).setRadius(live.acc);
+      else accCircle = L.circle(ll, { radius: live.acc, interactive: false, weight: 1, color: '#2563eb', opacity: .35,
+                                      fillColor: '#2563eb', fillOpacity: .1 }).addTo(map);
+    } else if (accCircle) { accCircle.remove(); accCircle = null; }
+    setState('live');
+    if (fromMe) mosques.forEach(function (m, i) { m.dist = meters(live, m); fillMeta(i); });
+    if (following) { centreOn(ll, wantZoom ? followZoom(ll) : map.getZoom()); wantZoom = false; }
+    updateLocBtn();
+  }
+  function setState(s) {
+    liveState = s;
+    if (you) you.getElement().firstChild.className = 'me' + (s === 'live' ? ' live' : s === 'stale' ? ' stale' : '');
+  }
+  setInterval(function () {                                    // no news for 30 s: the dot turns grey
+    if (liveState === 'live' && Date.now() - live.t > 30000) setState('stale');
+  }, 5000);
+  function updateLocBtn() {
+    locBtn.classList.toggle('follow', following);
+    locBtn.classList.toggle('busy', following && (!live || liveState !== 'live'));
+    locBtn.setAttribute('aria-pressed', following ? 'true' : 'false');
+  }
+  function stopFollowing() { if (following) { following = false; updateLocBtn(); } }
+  var toastTimer = null;
+  function toast(text, action) {
+    var b = toastEl.querySelector('button');
+    toastEl.querySelector('span').textContent = text;
+    b.hidden = !action; b.textContent = action ? action[0] : '';
+    b.onclick = action ? function () { toastEl.hidden = true; action[1](); } : null;
+    toastEl.hidden = false; clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.hidden = true; }, action ? 8000 : 4000);
+  }
+  function failed(kind, lm) {
+    var fatal = kind !== 'error';                              // 'error' = no fix yet (e.g. indoors): keep trying
+    if (fatal) { tracking = false; stopTracker(); following = false; }   // denied / unavailable: a later tap retries
+    if (!live) setState(kind);
+    updateLocBtn();
+    // started on its own: fail quietly, the dot stays where you sent it; a passing hiccup after a fix: say nothing
+    if (!userAsked || (!fatal && live)) return;
+    if (kind === 'denied')
+      toast('Location access is off for this bot.', lm && lm.openSettings ? ['Settings', function () { lm.openSettings(); }] : null);
+    else toast('Can\'t get your location right now.');
+  }
+  function startTracking() {
+    if (tracking) return;
+    tracking = true; setState(live ? liveState : 'waiting');
+    var lm = tg && tg.LocationManager && tg.isVersionAtLeast && tg.isVersionAtLeast('8.0') ? tg.LocationManager : null;
+    if (!lm) { browserGeo(); return; }
+    var settled = false, fallback = setTimeout(function () { if (!settled) { settled = true; browserGeo(); } }, 4000);
+    function go() {
+      if (settled) return; settled = true; clearTimeout(fallback);
+      if (lm.isLocationAvailable) telegramGeo(lm); else browserGeo();
+    }
+    try { if (lm.isInited) go(); else lm.init(go); } catch (e) { if (!settled) { settled = true; clearTimeout(fallback); browserGeo(); } }
+  }
+  function telegramGeo(lm) {                                   // Telegram gives one position per request: ask every 3 s
+    var stopped = false, timer = null, guard = null, req = 0, answered = false;
+    function ask() {
+      if (stopped) return;
+      if (document.hidden) { timer = setTimeout(ask, 3000); return; }
+      var my = ++req;
+      // an answer that never comes must not freeze the dot (the first one may wait for the permission prompt)
+      guard = setTimeout(function () { if (my === req) { req++; ask(); } }, answered ? 15000 : 60000);
+      try {
+        lm.getLocation(function (loc) {
+          if (stopped || my !== req) return;
+          clearTimeout(guard); answered = true;
+          if (!loc) { failed('denied', lm); return; }
+          onPosition(loc.latitude, loc.longitude, loc.horizontal_accuracy);
+          timer = setTimeout(ask, 3000);
+        });
+      } catch (e) { clearTimeout(guard); stopped = true; browserGeo(); }
+    }
+    stopTracker = function () { stopped = true; clearTimeout(timer); clearTimeout(guard); };
+    ask();
+  }
+  function browserGeo() {
+    if (!navigator.geolocation) { failed('unavailable'); return; }
+    var id = null, beat = null, opts = { enableHighAccuracy: true, maximumAge: 3000, timeout: 30000 };
+    function got(p) { onPosition(p.coords.latitude, p.coords.longitude, p.coords.accuracy); }
+    try {
+      id = navigator.geolocation.watchPosition(got, function (err) { failed(err.code === 1 ? 'denied' : 'error'); }, opts);
+    } catch (e) { failed('unavailable'); return; }
+    // phones often send nothing while you stand still; ask now and then, so a still dot isn't shown as lost
+    beat = setInterval(function () {
+      if (!document.hidden && live && Date.now() - live.t > 12000)
+        navigator.geolocation.getCurrentPosition(got, function () {}, { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 });
+    }, 12000);
+    stopTracker = function () { if (id !== null) navigator.geolocation.clearWatch(id); clearInterval(beat); };
+  }
+  // zoom that keeps you in the middle and the selected mosque on screen too (you came here to get there)
+  function followZoom(ll) {
+    var size = map.getSize(), z = map.getZoom(), m = markers[current].getLatLng();
+    var d = map.project(m, z).subtract(map.project(ll, z));
+    var room = Math.min((size.x / 2 - 40) / Math.max(Math.abs(d.x), 1), ((size.y - bottomPad() - 96) / 2 - 24) / Math.max(Math.abs(d.y), 1));
+    return Math.max(12, Math.min(17, Math.floor(z + Math.log(room) / Math.LN2)));
+  }
+  locBtn.addEventListener('click', function () {             // centre on you and keep following
+    haptic(); userAsked = true; following = true;
+    if (live && liveState === 'live') { var ll = L.latLng(live.lat, live.lng); centreOn(ll, followZoom(ll)); }
+    else wantZoom = true;
+    startTracking(); updateLocBtn();
+  });
+  map.on('dragstart', stopFollowing);                          // moving the map yourself stops following
+  function placeLocBtn() { locBtn.style.bottom = (cardsHeight() + 8) + 'px'; }
 
   var n = mosques.length;
   var title = document.getElementById('title');
-  title.textContent = n + ' nearest mosques';
-  var sub = !o ? '' : far ? 'Nearest: ' + distText(mosques[0].dist) + ' away'
+  title.textContent = data.t ? String(data.t) : n + ' nearest mosques';
+  if (data.t) document.title = String(data.t) + ' · mosques';
+  var sub = data.t ? n + (n === 1 ? ' mosque' : ' mosques') + (data.s ? ' · ' + String(data.s) : '')
+          : !o ? '' : far ? 'Nearest: ' + distText(mosques[0].dist) + ' away'
           : o.kind === 'me' ? 'from you' : o.kind === 'mosque' ? 'around ' + o.label : 'from ' + o.label;
   if (sub) title.appendChild(el('small', '', sub));
+  placeLocBtn();
   fitAll(false);
   select(0, 'init');
-  window.addEventListener('resize', function () { fitAll(false); });
-  window.__mosqueMap = { select: select, current: function () { return current; }, map: map };   // for testing
+  window.addEventListener('resize', function () { placeLocBtn(); fitAll(false); });
+  if (fromMe) startTracking();   // you sent your location, so the dot goes live straight away; else only on tap
+  window.__mosqueMap = { select: select, current: function () { return current; }, map: map,      // for testing
+    live: function () { return { state: liveState, live: live, following: following, tracking: tracking,
+                                 you: you && you.getLatLng(), dists: mosques.map(function (m) { return m.dist; }) }; } };
 })();
 </script>
 </body>
